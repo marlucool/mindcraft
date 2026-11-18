@@ -453,6 +453,9 @@ export async function collectBlock(bot, blockType, num=1, exclude=null) {
 
     for (let i=0; i<num; i++) {
         let blocks = world.getNearestBlocksWhere(bot, block => {
+            if (!block) {
+                return false;
+            }
             if (!blocktypes.includes(block.name)) {
                 return false;
             }
