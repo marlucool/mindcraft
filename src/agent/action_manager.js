@@ -25,16 +25,16 @@ export class ActionManager {
 
     async stop() {
         if (!this.executing) return;
-        const timeout = setTimeout(() => {
-            console.warn('Action stop timeout reached - forcing interrupt but NOT killing process');
-            this.agent.requestInterrupt();
-            this.timedout = true;
-        }, 10000);
-        while (this.executing) {
-            this.agent.requestInterrupt();
-            await new Promise(resolve => setTimeout(resolve, 300));
+        this.agent.requestInterrupt();
+        // Brief wait for current action to stop checking interrupt_code
+        for (let i = 0; i < 5; i++) {
+            if (!this.executing) return;
+            await new Promise(resolve => setTimeout(resolve, 100));
         }
-        clearTimeout(timeout);
+        // Don't wait forever - proceed even if action still running
+        if (this.executing) {
+            console.warn('Action stop proceeding without waiting.');
+        }
     } 
 
     cancelResume() {
@@ -70,11 +70,11 @@ export class ActionManager {
                 else {
                     this.recent_action_counter = 0;
                 }
-                if (this.recent_action_counter > 3) {
+                if (this.recent_action_counter > 10) {
                     console.warn('Fast action loop detected, cancelling resume.');
                     this.cancelResume(); // likely cause of repetition
                 }
-                if (this.recent_action_counter > 5) {
+                if (this.recent_action_counter > 20) {
                     console.error('Infinite action loop detected, shutting down.');
                     this.agent.cleanKill('Infinite action loop detected, shutting down.');
                     return { success: false, message: 'Infinite action loop detected, shutting down.', interrupted: false, timedout: false };

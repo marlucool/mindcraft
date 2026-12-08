@@ -152,7 +152,13 @@ export function getNearestBlocksWhere(bot, predicate, distance=8, count=10000) {
      * @example
      * let waterBlocks = world.getNearestBlocksWhere(bot, block => block.name === 'water', 16, 10);
      **/
-    let positions = bot.findBlocks({matching: predicate, maxDistance: distance, count: count});
+    let positions = [];
+    try {
+        positions = bot.findBlocks({matching: predicate, maxDistance: distance, count: count});
+    } catch (e) {
+        console.warn('findBlocks failed:', e.message);
+        positions = [];
+    }
     let blocks = positions.map(position => bot.blockAt(position)).filter(b => b !== null);
     return blocks;
 }

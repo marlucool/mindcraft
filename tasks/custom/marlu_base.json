@@ -1,0 +1,20 @@
+{
+  "build_mansion_first": {
+    "goal": "STEP 1 (do first): At the village (-517, 64, 1071, 5 villagers nearby), build a grand 5-storey mansion with 20 themed rooms using cobbled deepslate, stone bricks, polished andesite and wood. Gather wood and stone first with !collectBlocks, craft planks/stairs/slabs with !craftRecipe, place blocks with !placeHere. Make it look fancy with varied materials per room. STEP 2 (after mansion): build a tree farm 100 blocks east of the village - 5x5 sapling grid with a water channel and torches. STEP 3 (after tree farm): build an automatic vegetable farm near the tree farm - farmland hydrated by water, planted with wheat, carrots and potatoes. Report progress in chat after each step.",
+    "agent_count": 1,
+    "type": "techtree",
+    "timeout": 14400,
+    "blocked_actions": {
+      "0": []
+    },
+    "missing_items": [],
+    "requires_ctable": false,
+    "initial_inventory": {
+      "0": {}
+    },
+    "target": "deepslate_bricks",
+    "number_of_target": 1,
+    "max_depth": 0,
+    "depth": 0
+  }
+}

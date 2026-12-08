@@ -25,7 +25,7 @@ const modes_list = [
     {
         name: 'self_preservation',
         description: 'Respond to drowning, burning, and damage at low health. Interrupts all actions.',
-        interrupts: ['all'],
+        interrupts: [],
         on: true,
         active: false,
         fall_blocks: ['sand', 'gravel', 'concrete_powder'], // includes matching substrings like 'sandstone' and 'red_sand'
@@ -90,8 +90,8 @@ const modes_list = [
     {
         name: 'unstuck',
         description: 'Attempt to get unstuck when in the same place for a while. Interrupts some actions.',
-        interrupts: ['all'],
-        on: true,
+        interrupts: [],
+        on: false,
         active: false,
         prev_location: null,
         distance: 2,
@@ -123,9 +123,9 @@ const modes_list = [
                 say(agent, 'I\'m stuck!');
                 this.stuck_time = 0;
                 execute(this, agent, async () => {
-                    const crashTimeout = setTimeout(() => { agent.cleanKill("Got stuck and couldn't get unstuck") }, 10000);
+                    const unstuckTimeout = setTimeout(() => { agent.actions.stop(); say(agent, "Still stuck, trying something else."); }, 15000);
                     await skills.moveAway(bot, 5);
-                    clearTimeout(crashTimeout);
+                    clearTimeout(unstuckTimeout);
                     say(agent, 'I\'m free.');
                 });
             }
@@ -140,7 +140,7 @@ const modes_list = [
     {
         name: 'cowardice',
         description: 'Run away from enemies. Interrupts all actions.',
-        interrupts: ['all'],
+        interrupts: [],
         on: true,
         active: false,
         update: async function (agent) {
@@ -156,7 +156,7 @@ const modes_list = [
     {
         name: 'self_defense',
         description: 'Attack nearby enemies. Interrupts all actions.',
-        interrupts: ['all'],
+        interrupts: [],
         on: true,
         active: false,
         update: async function (agent) {

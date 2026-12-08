@@ -1,0 +1,16 @@
+{
+  "go_home_ironfarm": {
+    "goal": "STEP 1 (do first): Get to the SURFACE. If underground, dig straight up - break the block directly above your head repeatedly with !newAction until you see sky light, then jump up. You are currently underground in dripstone caves at around (-95, 58, 1075). STEP 2: Go HOME to the village at (-517, 64, 1071) using !goToCoordinates(-517, 64, 1071, 5). If pathfinding fails, use !moveAway(20) repeatedly to walk west (decreasing X) toward -517. STEP 3: Explore the area around the village (within 500 blocks) in savanna/plains/forest biomes to find sheep with !searchForEntity(\"sheep\", 511). Kill sheep for wool with a sword or by hand. STEP 4: Once you have wool, craft beds (need 3 wool + 3 planks each). STEP 5: Build an iron farm 200-250 blocks away from the village at (-517, 64, 1071) - NOT closer than 200 blocks. Standard iron farm: platform above villagers with beds, workstations, water bucket to push villagers, spawn area for golems, lava kill chamber. Report in chat when sheep found and when farm is complete. Home coordinates: -517, 64, 1071.",
+    "agent_count": 1,
+    "type": "techtree",
+    "timeout": 14400,
+    "blocked_actions": { "0": [] },
+    "missing_items": [],
+    "requires_ctable": false,
+    "initial_inventory": { "0": {} },
+    "target": "iron_ingot",
+    "number_of_target": 1,
+    "max_depth": 0,
+    "depth": 0
+  }
+}

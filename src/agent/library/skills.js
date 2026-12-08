@@ -22,7 +22,7 @@ async function autoLight(bot) {
 }
 
 async function equipHighestAttack(bot) {
-    let weapons = bot.inventory.items().filter(item => item.name.includes('sword') || (item.name.includes('axe') && !item.name.includes('pickaxe')));
+    let weapons = bot.inventory.items().filter(item => item.name.includes('sword') || (item.name.includes('axe') && !item.name.includes('pickaxe')) || item.name.includes('bow'));
     if (weapons.length === 0)
         weapons = bot.inventory.items().filter(item => item.name.includes('pickaxe') || item.name.includes('shovel'));
     if (weapons.length === 0)
@@ -342,7 +342,15 @@ export async function attackEntity(bot, entity, kill=true) {
      **/
 
     let pos = entity.position;
-    await equipHighestAttack(bot)
+    await equipHighestAttack(bot);
+
+    // Equip shield in offhand if available and not a creeper (creepers need bow distance)
+    let hasShield = bot.inventory.items().some(item => item.name.includes('shield'));
+    if (hasShield && entity.name !== 'creeper') {
+        let shield = bot.inventory.items().find(item => item.name.includes('shield'));
+        if (shield)
+            await bot.equip(shield, 'off-hand');
+    }
 
     if (!kill) {
         if (bot.entity.position.distanceTo(pos) > 5) {
@@ -381,23 +389,56 @@ export async function defendSelf(bot, range=9) {
     let attacked = false;
     let enemy = world.getNearestEntityWhere(bot, entity => mc.isHostile(entity), range);
     while (enemy) {
-        await equipHighestAttack(bot);
-        if (bot.entity.position.distanceTo(enemy.position) >= 4 && enemy.name !== 'creeper' && enemy.name !== 'phantom') {
-            try {
-                bot.pathfinder.setMovements(new pf.Movements(bot));
-                await bot.pathfinder.goto(new pf.goals.GoalFollow(enemy, 3.5), true);
-            } catch (err) {/* might error if entity dies, ignore */}
+        // Creeper special handling: use bow at distance, never melee
+        const isCreeper = enemy.name === 'creeper';
+        const hasBow = bot.inventory.items().some(item => item.name.includes('bow'));
+        const hasArrows = bot.inventory.items().some(item => item.name.includes('arrow'));
+        
+        if (isCreeper && hasBow && hasArrows) {
+            // Equip bow and keep distance > 16 blocks
+            await equipHighestAttack(bot); // will pick bow
+            let dist = bot.entity.position.distanceTo(enemy.position);
+            if (dist < 16) {
+                // Back away to safe distance
+                try {
+                    bot.pathfinder.setMovements(new pf.Movements(bot));
+                    let inverted_goal = new pf.goals.GoalInvert(new pf.goals.GoalFollow(enemy, 16));
+                    await goToGoal(bot, inverted_goal);
+                } catch (err) {/* ignore */}
+            }
+            // Shoot from distance
+            bot.pvp.attack(enemy);
+            attacked = true;
+            await new Promise(resolve => setTimeout(resolve, 1000));
+        } else {
+            // Normal melee defense for non-creepers
+            await equipHighestAttack(bot);
+            
+            // Equip shield in offhand for non-creepers
+            let hasShield = bot.inventory.items().some(item => item.name.includes('shield'));
+            if (hasShield && !isCreeper) {
+                let shield = bot.inventory.items().find(item => item.name.includes('shield'));
+                if (shield)
+                    await bot.equip(shield, 'off-hand');
+            }
+            
+            if (bot.entity.position.distanceTo(enemy.position) >= 4 && enemy.name !== 'creeper' && enemy.name !== 'phantom') {
+                try {
+                    bot.pathfinder.setMovements(new pf.Movements(bot));
+                    await goToGoal(bot, new pf.goals.GoalFollow(enemy, 3.5));
+                } catch (err) {/* might error if entity dies, ignore */}
+            }
+            if (bot.entity.position.distanceTo(enemy.position) <= 2) {
+                try {
+                    bot.pathfinder.setMovements(new pf.Movements(bot));
+                    let inverted_goal = new pf.goals.GoalInvert(new pf.goals.GoalFollow(enemy, 2));
+                    await goToGoal(bot, inverted_goal);
+                } catch (err) {/* might error if entity dies, ignore */}
+            }
+            bot.pvp.attack(enemy);
+            attacked = true;
+            await new Promise(resolve => setTimeout(resolve, 500));
         }
-        if (bot.entity.position.distanceTo(enemy.position) <= 2) {
-            try {
-                bot.pathfinder.setMovements(new pf.Movements(bot));
-                let inverted_goal = new pf.goals.GoalInvert(new pf.goals.GoalFollow(enemy, 2));
-                await bot.pathfinder.goto(inverted_goal, true);
-            } catch (err) {/* might error if entity dies, ignore */}
-        }
-        bot.pvp.attack(enemy);
-        attacked = true;
-        await new Promise(resolve => setTimeout(resolve, 500));
         enemy = world.getNearestEntityWhere(bot, entity => mc.isHostile(entity), range);
         if (bot.interrupt_code) {
             bot.pvp.stop();
@@ -461,6 +502,9 @@ export async function collectBlock(bot, blockType, num=1, exclude=null) {
             }
             // Skip blocks we've already failed on
             for (let position of excludedBlocks) {
+                if (!block || !block.position || !position || !position.x) {
+                    continue;
+                }
                 if (block.position.x === position.x && block.position.y === position.y && block.position.z === position.z) {
                     return false;
                 }
@@ -777,8 +821,7 @@ export async function placeBlock(bot, blockType, x, y, z, placeOn='bottom', dont
         // too close
         let goal = new pf.goals.GoalNear(targetBlock.position.x, targetBlock.position.y, targetBlock.position.z, 2);
         let inverted_goal = new pf.goals.GoalInvert(goal);
-        bot.pathfinder.setMovements(new pf.Movements(bot));
-        await bot.pathfinder.goto(inverted_goal);
+        try { await goToGoal(bot, inverted_goal); } catch(e) {}
     }
     if (bot.entity.position.distanceTo(targetBlock.position) > 4.5) {
         // too far
@@ -1086,50 +1129,258 @@ export async function giveToPlayer(bot, itemType, username, num=1) {
     return false;
 }
 
-export async function goToGoal(bot, goal) {
+export async function goToPlayer(bot, username, distance=3) {
     /**
-     * Navigate to the given goal. Use doors and attempt minimally destructive movements.
+     * Navigate to the given player.
      * @param {MinecraftBot} bot, reference to the minecraft bot.
-     * @param {pf.goals.Goal} goal, the goal to navigate to.
+     * @param {string} username, the username of the player to navigate to.
+     * @param {number} distance, the goal distance to the player.
+     * @returns {Promise<boolean>} true if the player was found, false otherwise.
+     * @example
+     * await skills.goToPlayer(bot, "player");
      **/
-
-    const nonDestructiveMovements = new pf.Movements(bot);
-    const dontBreakBlocks = ['glass', 'glass_pane'];
-    for (let block of dontBreakBlocks) {
-        nonDestructiveMovements.blocksCantBreak.add(mc.getBlockId(block));
-    }
-    nonDestructiveMovements.placeCost = 2;
-    nonDestructiveMovements.digCost = 10;
-
-    const destructiveMovements = new pf.Movements(bot);
-
-    let final_movements = destructiveMovements;
-
-    const pathfind_timeout = 1000;
-    if (await bot.pathfinder.getPathTo(nonDestructiveMovements, goal, pathfind_timeout).status === 'success') {
-        final_movements = nonDestructiveMovements;
-        log(bot, `Found non-destructive path.`);
-    }
-    else if (await bot.pathfinder.getPathTo(destructiveMovements, goal, pathfind_timeout).status === 'success') {
-        log(bot, `Found destructive path.`);
-    }
-    else {
-        log(bot, `Path not found, but attempting to navigate anyway using destructive movements.`);
-    }
-
-    const doorCheckInterval = startDoorInterval(bot);
-
-    bot.pathfinder.setMovements(final_movements);
-    try {
-        await bot.pathfinder.goto(goal);
-        clearInterval(doorCheckInterval);
+    if (bot.username === username) {
+        log(bot, `You are already at ${username}.`);
         return true;
+    }
+    if (bot.modes.isOn('cheat')) {
+        bot.chat('/tp @s ' + username);
+        log(bot, `Teleported to ${username}.`);
+        return true;
+    }
+
+    bot.modes.pause('self_defense');
+    bot.modes.pause('cowardice');
+    let player = bot.players[username].entity
+    if (!player) {
+        log(bot, `Could not find ${username}.`);
+        return false;
+    }
+
+    distance = Math.max(distance, 0.5);
+    const goal = new pf.goals.GoalFollow(player, distance);
+
+    await goToGoal(bot, goal, true);
+
+    log(bot, `You have reached ${username}.`);
+}
+
+export async function followPlayer(bot, username, distance=4) {
+    /**
+     * Follow the given player endlessly. Will not return until the code is manually stopped.
+     * @param {MinecraftBot} bot, reference to the minecraft bot.
+     * @param {string} username, the username of the player to follow.
+     * @returns {Promise<boolean>} true if the player was found, false otherwise.
+     * @example
+     * await skills.followPlayer(bot, "player");
+     **/
+    let player = bot.players[username].entity
+    if (!player)
+        return false;
+
+    const move = new pf.Movements(bot);
+    move.digCost = 10;
+    bot.pathfinder.setMovements(move);
+    let doorCheckInterval = startDoorInterval(bot);
+
+    bot.pathfinder.setGoal(new pf.goals.GoalFollow(player, distance), true);
+    log(bot, `You are now actively following player ${username}.`);
+
+
+    while (!bot.interrupt_code) {
+        await new Promise(resolve => setTimeout(resolve, 500));
+        // in cheat mode, if the distance is too far, teleport to the player
+        const distance_from_player = bot.entity.position.distanceTo(player.position);
+
+        const teleport_distance = 100;
+        const ignore_modes_distance = 30; 
+        const nearby_distance = distance + 2;
+
+        if (distance_from_player > teleport_distance && bot.modes.isOn('cheat')) {
+            // teleport with cheat mode
+            await goToPlayer(bot, username);
+        }
+        else if (distance_from_player > ignore_modes_distance) {
+            // these modes slow down the bot, and we want to catch up
+            bot.modes.pause('item_collecting');
+            bot.modes.pause('hunting');
+            bot.modes.pause('torch_placing');
+        }
+        else if (distance_from_player <= ignore_modes_distance) {
+            bot.modes.unpause('item_collecting');
+            bot.modes.unpause('hunting');
+            bot.modes.unpause('torch_placing');
+        }
+
+        if (distance_from_player <= nearby_distance) {
+            clearInterval(doorCheckInterval);
+            doorCheckInterval = null;
+            bot.modes.pause('unstuck');
+            bot.modes.pause('elbow_room');
+        }
+        else {
+            if (!doorCheckInterval) {
+                doorCheckInterval = startDoorInterval(bot);
+            }
+            bot.modes.unpause('unstuck');
+            bot.modes.unpause('elbow_room');
+        }
+    }
+    clearInterval(doorCheckInterval);
+    return true;
+}
+
+export async function goToPosition(bot, x, y, z, min_distance=2) {
+    /**
+     * Navigate to the given position.
+     * @param {MinecraftBot} bot, reference to the minecraft bot.
+     * @param {number} x, the x coordinate to navigate to. If null, the bot's current x coordinate will be used.
+     * @param {number} y, the y coordinate to navigate to. If null, the bot's current y coordinate will be used.
+     * @param {number} z, the z coordinate to navigate to. If null, the bot's current z coordinate will be used.
+     * @param {number} min_distance, the distance to keep from the position. Defaults to 2.
+     * @returns {Promise<boolean>} true if the position was reached, false otherwise.
+     * @example
+     * let position = world.world.getNearestBlock(bot, "oak_log", 64).position;
+     * await skills.goToPosition(bot, position.x, position.y, position.x + 20);
+     **/
+    if (x == null || y == null || z == null) {
+        log(bot, `Missing coordinates, given x:${x} y:${y} z:${z}`);
+        return false;
+    }
+    if (bot.modes.isOn('cheat')) {
+        bot.chat('/tp @s ' + x + ' ' + y + ' ' + z);
+        log(bot, `Teleported to ${x}, ${y}, ${z}.`);
+        return true;
+    }
+
+    const curPos = bot.entity.position;
+    const distToTarget = Math.sqrt((x - curPos.x)**2 + (z - curPos.z)**2);
+
+    // For long distances (>50 blocks), skip pathfinder entirely and use directWalk in segments
+    // Pathfinder times out / gets stuck on long distances
+    if (distToTarget > 50) {
+        log(bot, `Long distance (${Math.round(distToTarget)} blocks), using direct walking in segments.`);
+        // Walk in 20-block segments toward target, using directWalkToGoal for each
+        let segCount = 0;
+        const maxSegs = 100;
+        while (segCount < maxSegs) {
+            if (bot.interrupt_code) return false;
+            const cur = bot.entity.position;
+            const dx = x - cur.x, dz = z - cur.z;
+            const d = Math.sqrt(dx*dx + dz*dz);
+            if (d <= min_distance + 2) {
+                log(bot, `Reached ${x.toFixed(0)}, ${y.toFixed(0)}, ${z.toFixed(0)}.`);
+                return true;
+            }
+            // Calculate segment target: 40 blocks toward destination (or final target if closer)
+            const segLen = Math.min(20, d - min_distance);
+            const segX = cur.x + (dx / d) * segLen;
+            const segZ = cur.z + (dz / d) * segLen;
+            const segY = Math.floor(cur.y); // stay at current Y level
+            segCount++;
+            log(bot, `Segment ${segCount}: walking to (${segX.toFixed(0)}, ${segY}, ${segZ.toFixed(0)}), ${Math.round(d)} blocks total remaining.`);
+            await directWalkToGoal(bot, new pf.goals.GoalNear(segX, segY, segZ, 3));
+        }
+        const finalDist = bot.entity.position.distanceTo(new Vec3(x, y, z));
+        if (finalDist <= min_distance + 5) {
+            log(bot, `Reached ${x.toFixed(0)}, ${y.toFixed(0)}, ${z.toFixed(0)}.`);
+            return true;
+        }
+        log(bot, `Stopped ${Math.round(finalDist)} blocks from target after ${segCount} segments.`);
+        return false;
+    }
+
+    // Short distance: use pathfinder (non-destructive first via goToGoal)
+    const checkDigProgress = () => {
+        if (bot.targetDigBlock) {
+            const targetBlock = bot.targetDigBlock;
+            const itemId = bot.heldItem ? bot.heldItem.type : null;
+            if (!targetBlock.canHarvest(itemId)) {
+                log(bot, `Cannot break ${targetBlock.name} with current tools.`);
+                bot.pathfinder.stop();
+                bot.stopDigging();
+            }
+        }
+    };
+
+    const progressInterval = setInterval(checkDigProgress, 1000);
+
+    try {
+        await goToGoal(bot, new pf.goals.GoalNear(x, y, z, min_distance));
+        clearInterval(progressInterval);
+        const distance = bot.entity.position.distanceTo(new Vec3(x, y, z));
+        if (distance <= min_distance + 2) {
+            log(bot, `Reached ${x.toFixed(0)}, ${y.toFixed(0)}, ${z.toFixed(0)}.`);
+            return true;
+        } else {
+            log(bot, `Stopped ${Math.round(distance)} blocks from ${x.toFixed(0)}, ${y.toFixed(0)}, ${z.toFixed(0)}.`);
+            return false;
+        }
     } catch (err) {
-        clearInterval(doorCheckInterval);
-        // we need to catch so we can clean up the door check interval, then rethrow the error
-        throw err;
+        log(bot, `Navigation stopped: ${err.message}.`);
+        clearInterval(progressInterval);
+        bot.pathfinder.stop();
+        return false;
     }
 }
+
+export async function goToNearestBlock(bot, blockType,  min_distance=2, range=64) {
+    /**
+     * Navigate to the nearest block of the given type.
+     * @param {MinecraftBot} bot, reference to the minecraft bot.
+     * @param {string} blockType, the type of block to navigate to.
+     * @param {number} min_distance, the distance to keep from the block. Defaults to 2.
+     * @param {number} range, the range to look for the block. Defaults to 64.
+     * @returns {Promise<boolean>} true if the block was reached, false otherwise.
+     * @example
+     * await skills.goToNearestBlock(bot, "oak_log", 64, 2);
+     * **/
+    const MAX_RANGE = 512;
+    if (range > MAX_RANGE) {
+        log(bot, `Maximum search range capped at ${MAX_RANGE}. `);
+        range = MAX_RANGE;
+    }
+    let block = null;
+    if (blockType === 'water' || blockType === 'lava') {
+        let blocks = world.getNearestBlocksWhere(bot, block => block.name === blockType && block.metadata === 0, range, 1);
+        if (blocks.length === 0) {
+            log(bot, `Could not find any source ${blockType} in ${range} blocks, looking for uncollectable flowing instead...`);
+            blocks = world.getNearestBlocksWhere(bot, block => block.name === blockType, range, 1);
+        }
+        block = blocks[0];
+    }
+    else {
+        block = world.getNearestBlock(bot, blockType, range);
+    }
+    if (!block) {
+        log(bot, `Could not find any ${blockType} in ${range} blocks.`);
+        return false;
+    }
+    log(bot, `Found ${blockType} at ${block.position}. Navigating...`);
+    await goToPosition(bot, block.position.x, block.position.y, block.position.z, min_distance);
+    return true;
+}
+
+export async function goToNearestEntity(bot, entityType, min_distance=2, range=64) {
+    /**
+     * Navigate to the nearest entity of the given type.
+     * @param {MinecraftBot} bot, reference to the minecraft bot.
+     * @param {string} entityType, the type of entity to navigate to.
+     * @param {number} min_distance, the distance to keep from the entity. Defaults to 2.
+     * @param {number} range, the range to look for the entity. Defaults to 64.
+     * @returns {Promise<boolean>} true if the entity was reached, false otherwise.
+     **/
+    let entity = world.getNearestEntityWhere(bot, entity => entity.name === entityType, range);
+    if (!entity) {
+        log(bot, `Could not find any ${entityType} in ${range} blocks.`);
+        return false;
+    }
+    let distance = bot.entity.position.distanceTo(entity.position);
+    log(bot, `Found ${entityType} ${distance} blocks away.`);
+    await goToPosition(bot, entity.position.x, entity.position.y, entity.position.z, min_distance);
+    return true;
+}
+
 
 let _doorInterval = null;
 function startDoorInterval(bot) {
@@ -1197,251 +1448,265 @@ function startDoorInterval(bot) {
     return doorCheckInterval;
 }
 
-export async function goToPosition(bot, x, y, z, min_distance=2) {
+export async function goToGoal(bot, goal) {
     /**
-     * Navigate to the given position.
+     * Navigate to the given goal. Tries pathfinder first with a short timeout,
+     * then falls back to direct walking toward the goal.
      * @param {MinecraftBot} bot, reference to the minecraft bot.
-     * @param {number} x, the x coordinate to navigate to. If null, the bot's current x coordinate will be used.
-     * @param {number} y, the y coordinate to navigate to. If null, the bot's current y coordinate will be used.
-     * @param {number} z, the z coordinate to navigate to. If null, the bot's current z coordinate will be used.
-     * @param {number} distance, the distance to keep from the position. Defaults to 2.
-     * @returns {Promise<boolean>} true if the position was reached, false otherwise.
-     * @example
-     * let position = world.world.getNearestBlock(bot, "oak_log", 64).position;
-     * await skills.goToPosition(bot, position.x, position.y, position.x + 20);
+     * @param {pf.goals.Goal} goal, the goal to navigate to.
      **/
-    if (x == null || y == null || z == null) {
-        log(bot, `Missing coordinates, given x:${x} y:${y} z:${z}`);
-        return false;
+
+    // Try NON-DESTRUCTIVE pathfinding first - this is the priority
+    const nonDestructiveMovements = new pf.Movements(bot);
+    nonDestructiveMovements.blocksCantBreak.clear(); // allow breaking most blocks
+    // But don't break these important blocks
+    const dontBreakBlocks = ['glass', 'glass_pane', 'chest', 'ender_chest', 'furnace', 'crafting_table', 'bed', 'door'];
+    for (let block of dontBreakBlocks) {
+        try { nonDestructiveMovements.blocksCantBreak.add(mc.getBlockId(block)); } catch(e) {}
     }
-    if (bot.modes.isOn('cheat')) {
-        bot.chat('/tp @s ' + x + ' ' + y + ' ' + z);
-        log(bot, `Teleported to ${x}, ${y}, ${z}.`);
-        return true;
-    }
-    
-    const checkDigProgress = () => {
-        if (bot.targetDigBlock) {
-            const targetBlock = bot.targetDigBlock;
-            const itemId = bot.heldItem ? bot.heldItem.type : null;
-            if (!targetBlock.canHarvest(itemId)) {
-                log(bot, `Pathfinding stopped: Cannot break ${targetBlock.name} with current tools.`);
-                bot.pathfinder.stop();
-                bot.stopDigging();
-            }
-        }
-    };
-    
-    const progressInterval = setInterval(checkDigProgress, 1000);
-    
-    try {
-        await goToGoal(bot, new pf.goals.GoalNear(x, y, z, min_distance));
-        clearInterval(progressInterval);
-        const distance = bot.entity.position.distanceTo(new Vec3(x, y, z));
-        if (distance <= min_distance+1) {
-            log(bot, `You have reached at ${x}, ${y}, ${z}.`);
-            return true;
-        }
-        else {
-            log(bot, `Unable to reach ${x}, ${y}, ${z}, you are ${Math.round(distance)} blocks away.`);
-            return false;
-        }
-    } catch (err) {
-        log(bot, `Pathfinding stopped: ${err.message}.`);
-        clearInterval(progressInterval);
-        return false;
-    }
-}
+    nonDestructiveMovements.allow1by1towers = false;
+    nonDestructiveMovements.canDig = true;
+    nonDestructiveMovements.canPlaceOn = false; // don't place blocks when navigating
+    nonDestructiveMovements.placeCost = 100; // discourage placing
+    nonDestructiveMovements.digCost = 1; // digging is cheap
 
-export async function goToNearestBlock(bot, blockType,  min_distance=2, range=64) {
-    /**
-     * Navigate to the nearest block of the given type.
-     * @param {MinecraftBot} bot, reference to the minecraft bot.
-     * @param {string} blockType, the type of block to navigate to.
-     * @param {number} min_distance, the distance to keep from the block. Defaults to 2.
-     * @param {number} range, the range to look for the block. Defaults to 64.
-     * @returns {Promise<boolean>} true if the block was reached, false otherwise.
-     * @example
-     * await skills.goToNearestBlock(bot, "oak_log", 64, 2);
-     * **/
-    const MAX_RANGE = 512;
-    if (range > MAX_RANGE) {
-        log(bot, `Maximum search range capped at ${MAX_RANGE}. `);
-        range = MAX_RANGE;
-    }
-    let block = null;
-    if (blockType === 'water' || blockType === 'lava') {
-        let blocks = world.getNearestBlocksWhere(bot, block => block.name === blockType && block.metadata === 0, range, 1);
-        if (blocks.length === 0) {
-            log(bot, `Could not find any source ${blockType} in ${range} blocks, looking for uncollectable flowing instead...`);
-            blocks = world.getNearestBlocksWhere(bot, block => block.name === blockType, range, 1);
-        }
-        block = blocks[0];
-    }
-    else {
-        block = world.getNearestBlock(bot, blockType, range);
-    }
-    if (!block) {
-        log(bot, `Could not find any ${blockType} in ${range} blocks.`);
-        return false;
-    }
-    log(bot, `Found ${blockType} at ${block.position}. Navigating...`);
-    await goToPosition(bot, block.position.x, block.position.y, block.position.z, min_distance);
-    return true;
-}
+    const pathfind_timeout = 3000; // 3 second pathfinding timeout
 
-export async function goToNearestEntity(bot, entityType, min_distance=2, range=64) {
-    /**
-     * Navigate to the nearest entity of the given type.
-     * @param {MinecraftBot} bot, reference to the minecraft bot.
-     * @param {string} entityType, the type of entity to navigate to.
-     * @param {number} min_distance, the distance to keep from the entity. Defaults to 2.
-     * @param {number} range, the range to look for the entity. Defaults to 64.
-     * @returns {Promise<boolean>} true if the entity was reached, false otherwise.
-     **/
-    let entity = world.getNearestEntityWhere(bot, entity => entity.name === entityType, range);
-    if (!entity) {
-        log(bot, `Could not find any ${entityType} in ${range} blocks.`);
-        return false;
-    }
-    let distance = bot.entity.position.distanceTo(entity.position);
-    log(bot, `Found ${entityType} ${distance} blocks away.`);
-    await goToPosition(bot, entity.position.x, entity.position.y, entity.position.z, min_distance);
-    return true;
-}
-
-export async function goToPlayer(bot, username, distance=3) {
-    /**
-     * Navigate to the given player.
-     * @param {MinecraftBot} bot, reference to the minecraft bot.
-     * @param {string} username, the username of the player to navigate to.
-     * @param {number} distance, the goal distance to the player.
-     * @returns {Promise<boolean>} true if the player was found, false otherwise.
-     * @example
-     * await skills.goToPlayer(bot, "player");
-     **/
-    if (bot.username === username) {
-        log(bot, `You are already at ${username}.`);
-        return true;
-    }
-    if (bot.modes.isOn('cheat')) {
-        bot.chat('/tp @s ' + username);
-        log(bot, `Teleported to ${username}.`);
-        return true;
-    }
-
-    bot.modes.pause('self_defense');
-    bot.modes.pause('cowardice');
-    let player = bot.players[username].entity
-    if (!player) {
-        log(bot, `Could not find ${username}.`);
-        return false;
-    }
-
-    distance = Math.max(distance, 0.5);
-    const goal = new pf.goals.GoalFollow(player, distance);
-
-    await goToGoal(bot, goal, true);
-
-    log(bot, `You have reached ${username}.`);
-}
-
-
-export async function followPlayer(bot, username, distance=4) {
-    /**
-     * Follow the given player endlessly. Will not return until the code is manually stopped.
-     * @param {MinecraftBot} bot, reference to the minecraft bot.
-     * @param {string} username, the username of the player to follow.
-     * @returns {Promise<boolean>} true if the player was found, false otherwise.
-     * @example
-     * await skills.followPlayer(bot, "player");
-     **/
-    let player = bot.players[username].entity
-    if (!player)
-        return false;
-
-    const move = new pf.Movements(bot);
-    move.digCost = 10;
-    bot.pathfinder.setMovements(move);
-    let doorCheckInterval = startDoorInterval(bot);
-
-    bot.pathfinder.setGoal(new pf.goals.GoalFollow(player, distance), true);
-    log(bot, `You are now actively following player ${username}.`);
-
-
-    while (!bot.interrupt_code) {
-        await new Promise(resolve => setTimeout(resolve, 500));
-        // in cheat mode, if the distance is too far, teleport to the player
-        const distance_from_player = bot.entity.position.distanceTo(player.position);
-
-        const teleport_distance = 100;
-        const ignore_modes_distance = 30; 
-        const nearby_distance = distance + 2;
-
-        if (distance_from_player > teleport_distance && bot.modes.isOn('cheat')) {
-            // teleport with cheat mode
-            await goToPlayer(bot, username);
-        }
-        else if (distance_from_player > ignore_modes_distance) {
-            // these modes slow down the bot, and we want to catch up
-            bot.modes.pause('item_collecting');
-            bot.modes.pause('hunting');
-            bot.modes.pause('torch_placing');
-        }
-        else if (distance_from_player <= ignore_modes_distance) {
-            bot.modes.unpause('item_collecting');
-            bot.modes.unpause('hunting');
-            bot.modes.unpause('torch_placing');
-        }
-
-        if (distance_from_player <= nearby_distance) {
+    // STEP 1: Try non-destructive pathfinding first (priority)
+    const ndResult = await bot.pathfinder.getPathTo(nonDestructiveMovements, goal, pathfind_timeout);
+    if (ndResult.status === 'success' && ndResult.path.length > 0) {
+        log(bot, `Found non-destructive path (${ndResult.path.length} nodes).`);
+        bot.pathfinder.setMovements(nonDestructiveMovements);
+        const doorCheckInterval = startDoorInterval(bot);
+        const gotoTimeout = 10000;
+        let timedOut = false;
+        try {
+            const gotoPromise = bot.pathfinder.goto(goal);
+            const timeoutPromise = new Promise((_, reject) => 
+                setTimeout(() => { timedOut = true; reject(new Error('goto timeout')); }, gotoTimeout));
+            await Promise.race([gotoPromise, timeoutPromise]);
             clearInterval(doorCheckInterval);
-            doorCheckInterval = null;
-            bot.modes.pause('unstuck');
-            bot.modes.pause('elbow_room');
-        }
-        else {
-            if (!doorCheckInterval) {
-                doorCheckInterval = startDoorInterval(bot);
+            return true;
+        } catch (err) {
+            clearInterval(doorCheckInterval);
+            bot.pathfinder.stop();
+            if (timedOut) {
+                log(bot, 'Non-destructive path hung, trying direct walk.');
+                return await directWalkToGoal(bot, goal);
             }
-            bot.modes.unpause('unstuck');
-            bot.modes.unpause('elbow_room');
+            throw err;
         }
     }
-    clearInterval(doorCheckInterval);
-    return true;
+
+    // STEP 2: Non-destructive failed, try destructive pathfinding (can break blocks)
+    const destructiveMovements = new pf.Movements(bot);
+    destructiveMovements.canPlaceOn = false;
+    destructiveMovements.allow1by1towers = false;
+    const dResult = await bot.pathfinder.getPathTo(destructiveMovements, goal, pathfind_timeout);
+    if (dResult.status === 'success' && dResult.path.length > 0) {
+        log(bot, `Found destructive path (${dResult.path.length} nodes).`);
+        bot.pathfinder.setMovements(destructiveMovements);
+        const doorCheckInterval = startDoorInterval(bot);
+        const gotoTimeout = 10000;
+        let timedOut = false;
+        try {
+            const gotoPromise = bot.pathfinder.goto(goal);
+            const timeoutPromise = new Promise((_, reject) => 
+                setTimeout(() => { timedOut = true; reject(new Error('goto timeout')); }, gotoTimeout));
+            await Promise.race([gotoPromise, timeoutPromise]);
+            clearInterval(doorCheckInterval);
+            return true;
+        } catch (err) {
+            clearInterval(doorCheckInterval);
+            bot.pathfinder.stop();
+            if (timedOut) {
+                log(bot, 'Destructive path hung, trying direct walk.');
+                return await directWalkToGoal(bot, goal);
+            }
+            throw err;
+        }
+    }
+
+    // STEP 3: All pathfinding failed - fall back to direct walking
+    log(bot, 'All pathfinding failed, using direct walking.');
+    return await directWalkToGoal(bot, goal);
 }
 
+/**
+ * Walk directly toward a goal without using the pathfinder.
+ * Digs through breakable blocks, jumps over 1-block obstacles.
+ * @param {MinecraftBot} bot
+ * @param {pf.goals.Goal} goal - typically a GoalNear
+ */
+async function directWalkToGoal(bot, goal) {
+    /**
+     * Walk directly toward a goal without pathfinder interference.
+     * Uses bot.lookAt + controlState forward/jump.
+     */
+    // Stop pathfinder and clear all its control states
+    bot.pathfinder.stop();
+    // Save and remove ALL physicsTick listeners to prevent pathfinder's monitorMovement from fighting us
+    const savedListeners = bot.listeners('physicsTick');
+    for (const l of savedListeners) bot.removeListener('physicsTick', l);
+    await new Promise(r => setTimeout(r, 300));
+    bot.controlState.forward = false;
+    bot.controlState.jump = false;
+    bot.controlState.left = false;
+    bot.controlState.right = false;
+    bot.controlState.back = false;
+    bot.controlState.sprint = false;
+    bot.controlState.sneak = false;
+    await new Promise(r => setTimeout(r, 200));
+
+    let tx = goal.x, ty = goal.y, tz = goal.z;
+    if (tx === undefined && goal.goal) { tx = goal.goal.x; ty = goal.goal.y; tz = goal.goal.z; }
+    if (tx === undefined) { log(bot, 'directWalk: no target.'); return false; }
+
+    const tolerance = goal.range || 3;
+    const maxTimeMs = 120000; // 2 minutes max
+    const startTime = Date.now();
+    let stuckCount = 0;
+    let lastPos = bot.entity.position.clone();
+
+    const unbreakable = new Set(['stone','andesite','diorite','granite','sandstone','obsidian','bedrock','deepslate','iron_ore','gold_ore','diamond_ore','emerald_ore','coal_ore','copper_ore','redstone_ore','lapis_ore','netherrack','end_stone','reinforced_deepslate']);
+
+    try {
+    while (Date.now() - startTime < maxTimeMs) {
+        if (bot.interrupt_code) { bot.controlState.forward = false; throw new Error("interrupted"); }
+        const cur = bot.entity.position;
+        const dx = tx - cur.x, dz = tz - cur.z;
+        const distXZ = Math.sqrt(dx*dx + dz*dz);
+        if (distXZ <= tolerance) {
+            bot.controlState.forward = false;
+            log(bot, `directWalk reached target at ${cur.floored()}.`);
+            return true;  // finally will restore listeners
+        }
+
+        // Face target using bot.look (yaw only, pitch 0)
+        const yaw = Math.atan2(-dx, -dz);
+        await bot.look(yaw, 0, true); // force=true to set immediately
+
+        // Check ahead for breakable blocks
+        const dirX = dx / distXZ, dirZ = dz / distXZ;
+        const aheadX = Math.floor(cur.x + dirX * 1.5);
+        const aheadZ = Math.floor(cur.z + dirZ * 1.5);
+        const fy = Math.floor(cur.y);
+
+        // Dig block at head level if breakable
+        const headB = bot.blockAt(new Vec3(aheadX, fy + 1, aheadZ));
+        if (headB && headB.name !== 'air' && headB.name !== 'water' && !unbreakable.has(headB.name)) {
+            try { await bot.dig(headB, true); await new Promise(r => setTimeout(r, 500)); continue; } catch(e) {}
+        }
+        // Dig block at feet level if breakable  
+        const feetB = bot.blockAt(new Vec3(aheadX, fy, aheadZ));
+        if (feetB && feetB.name !== 'air' && feetB.name !== 'water' && !unbreakable.has(feetB.name)) {
+            try { await bot.dig(feetB, true); await new Promise(r => setTimeout(r, 500)); continue; } catch(e) {}
+        }
+
+        // Walk forward with jump if blocked, in water, or going uphill
+        const isBlocked = (headB && unbreakable.has(headB.name)) || (feetB && unbreakable.has(feetB.name));
+        const inLiquid = bot.entity.isInWater || bot.entity.isInLava;
+        // Check if there's a 1-block step up ahead (jump to climb it)
+        const stepUp = feetB && feetB.name !== 'air' && !unbreakable.has(feetB.name) && bot.entity.onGround;
+        bot.controlState.forward = true;
+        bot.controlState.sprint = true; // run instead of walk - 40% faster
+        if (isBlocked || inLiquid || stepUp) {
+            bot.controlState.jump = true;
+        }
+        await new Promise(r => setTimeout(r, 500));
+        bot.controlState.forward = false;
+        bot.controlState.sprint = false;
+        bot.controlState.jump = false;
+        // In water, keep jumping to swim to surface
+        if (inLiquid) {
+            bot.controlState.jump = true;
+            await new Promise(r => setTimeout(r, 300));
+            bot.controlState.jump = false;
+        }
+
+        // Stuck detection
+        const newCur = bot.entity.position;
+        const moved = cur.distanceTo(newCur);
+        if (moved < 0.2) {
+            stuckCount++;
+            log(bot, `directWalk stuck (${stuckCount}), dist=${distXZ.toFixed(0)}`);
+            if (stuckCount >= 2) {
+                // Strafe around obstacle
+                const side = stuckCount % 2 === 0 ? 'left' : 'right';
+                const perpYaw = yaw + (side === 'left' ? Math.PI/2 : -Math.PI/2);
+                await bot.look(perpYaw, 0, true);
+                bot.controlState.forward = true;
+                bot.controlState[side] = true;
+                bot.controlState.jump = true;
+                await new Promise(r => setTimeout(r, 800));
+                bot.controlState.forward = false;
+                bot.controlState[side] = false;
+                bot.controlState.jump = false;
+                stuckCount = 0;
+            } else {
+                bot.controlState.jump = true;
+                await new Promise(r => setTimeout(r, 500));
+                bot.controlState.jump = false;
+            }
+        } else {
+            stuckCount = 0;
+        }
+        lastPos = newCur.clone();
+    }
+    bot.controlState.forward = false;
+    bot.controlState.jump = false;
+    const remaining = Math.sqrt((tx - bot.entity.position.x)**2 + (tz - bot.entity.position.z)**2);
+    log(bot, `directWalk timed out, ${remaining.toFixed(0)} blocks remaining.`);
+    return false;
+    } finally {
+        // Restore physicsTick listeners so pathfinder works again next time
+        for (const l of savedListeners) bot.on('physicsTick', l);
+    }
+}
 
 export async function moveAway(bot, distance) {
     /**
-     * Move away from current position in any direction.
+     * Move in a random direction using direct movement (no pathfinder).
+     * Faces the movement direction so the bot actually walks somewhere.
      * @param {MinecraftBot} bot, reference to the minecraft bot.
-     * @param {number} distance, the distance to move away.
-     * @returns {Promise<boolean>} true if the bot moved away, false otherwise.
-     * @example
-     * await skills.moveAway(bot, 8);
+     * @param {number} distance, approximate distance to move.
+     * @returns {Promise<boolean>} true if the bot moved.
      **/
     const pos = bot.entity.position;
-    let goal = new pf.goals.GoalNear(pos.x, pos.y, pos.z, distance);
-    let inverted_goal = new pf.goals.GoalInvert(goal);
-    bot.pathfinder.setMovements(new pf.Movements(bot));
+    // Pick a random direction and face it
+    const angle = Math.random() * Math.PI * 2;
+    const yaw = angle;
+    await bot.look(yaw, 0, true);
 
-    if (bot.modes.isOn('cheat')) {
-        const move = new pf.Movements(bot);
-        const path = await bot.pathfinder.getPathTo(move, inverted_goal, 10000);
-        let last_move = path.path[path.path.length-1];
-        if (last_move) {
-            let x = Math.floor(last_move.x);
-            let y = Math.floor(last_move.y);
-            let z = Math.floor(last_move.z);
-            bot.chat('/tp @s ' + x + ' ' + y + ' ' + z);
-            return true;
+    const moveTimeMs = Math.min(distance * 120, 5000); // cap at 5 seconds
+    const stepMs = 150;
+    let elapsed = 0;
+
+    bot.controlState.forward = true;
+    while (elapsed < moveTimeMs) {
+        await new Promise(r => setTimeout(r, stepMs));
+        elapsed += stepMs;
+        if (bot.interrupt_code) {
+            bot.controlState.forward = false;
+            return false;
+        }
+        // If blocked, jump
+        const cur = bot.entity.position;
+        const ahead = bot.blockAt(new Vec3(
+            cur.x + Math.sin(yaw + Math.PI) * -1.5,
+            Math.floor(cur.y) + 1,
+            cur.z + Math.cos(yaw + Math.PI) * -1.5
+        ));
+        if (ahead && ahead.name !== 'air' && ahead.name !== 'water') {
+            bot.controlState.jump = true;
+        } else {
+            bot.controlState.jump = false;
         }
     }
+    bot.controlState.forward = false;
+    bot.controlState.jump = false;
 
-    await goToGoal(bot, inverted_goal);
-    let new_pos = bot.entity.position;
+    const new_pos = bot.entity.position;
     log(bot, `Moved away from ${pos.floored()} to ${new_pos.floored()}.`);
     return true;
 }
@@ -1456,8 +1721,7 @@ export async function moveAwayFromEntity(bot, entity, distance=16) {
      **/
     let goal = new pf.goals.GoalFollow(entity, distance);
     let inverted_goal = new pf.goals.GoalInvert(goal);
-    bot.pathfinder.setMovements(new pf.Movements(bot));
-    await bot.pathfinder.goto(inverted_goal);
+    try { await goToGoal(bot, inverted_goal); } catch(e) {}
     return true;
 }
 
@@ -1981,20 +2245,70 @@ export async function digDown(bot, distance = 10) {
 
 export async function goToSurface(bot) {
     /**
-     * Navigate to the surface (highest non-air block at current x,z).
+     * Get to the surface by digging straight up through breakable blocks.
+     * Uses direct digging + jumping, no pathfinder.
      * @param {MinecraftBot} bot, reference to the minecraft bot.
-     * @returns {Promise<boolean>} true if the surface was reached, false otherwise.
+     * @returns {Promise<boolean>} true if surface was reached.
      **/
-    const pos = bot.entity.position;
-    for (let y = 360; y > -64; y--) { // probably not the best way to find the surface but it works
-        const block = bot.blockAt(new Vec3(pos.x, y, pos.z));
-        if (!block || block.name === 'air' || block.name === 'cave_air') {
-            continue;
+    const unbreakable = ['stone', 'andesite', 'diorite', 'granite', 'sandstone', 'obsidian', 'bedrock', 'deepslate', 'iron_ore', 'gold_ore', 'diamond_ore', 'emerald_ore', 'coal_ore', 'copper_ore', 'redstone_ore', 'lapis_ore', 'netherrack', 'end_stone', 'nether_bricks'];
+
+    for (let i = 0; i < 100; i++) {
+        if (bot.interrupt_code) return false;
+        const pos = bot.entity.position;
+        const x = Math.floor(pos.x), y = Math.floor(pos.y), z = Math.floor(pos.z);
+
+        // Check if we're at the surface: air above with sky light
+        const skyCheck = bot.blockAt(new Vec3(x, y + 2, z));
+        if (skyCheck && skyCheck.name === 'air' && skyCheck.skyLight > 0 && pos.y >= 62) {
+            log(bot, `Reached surface at y=${y}.`);
+            return true;
         }
-        await goToPosition(bot, block.position.x, block.position.y + 1, block.position.z, 0); // this will probably work most of the time but a custom mining and towering up implementation could be added if needed
-        log(bot, `Going to the surface at y=${y+1}.`);``
-        return true;
+
+        // Break block above head
+        const aboveHead = bot.blockAt(new Vec3(x, y + 2, z));
+        if (aboveHead && aboveHead.name !== 'air' && aboveHead.name !== 'water' && aboveHead.name !== 'lava') {
+            if (unbreakable.includes(aboveHead.name)) {
+                // Try to go around - strafe left or right and look for a breakable path
+                log(bot, `Unbreakable ${aboveHead.name} above, trying to go around.`);
+                const side = Math.random() > 0.5 ? 1 : -1;
+                const sideBlock = bot.blockAt(new Vec3(x + side * 2, y + 2, z));
+                if (sideBlock && sideBlock.name !== 'air' && !unbreakable.includes(sideBlock.name)) {
+                    // There's a breakable block to the side, move there
+                    await bot.lookAt(new Vec3(x + side * 3, y + 2, z));
+                    bot.controlState.forward = true;
+                    bot.controlState[side > 0 ? 'right' : 'left'] = true;
+                    await new Promise(r => setTimeout(r, 800));
+                    bot.controlState.forward = false;
+                    bot.controlState[side > 0 ? 'right' : 'left'] = false;
+                }
+                continue; // Try next iteration from new position
+            }
+            try {
+                await bot.dig(aboveHead, true);
+                log(bot, `Dug up through ${aboveHead.name} at y=${y + 2}.`);
+                await new Promise(r => setTimeout(r, 500));
+                continue;
+            } catch (e) {
+                log(bot, `Failed to dig ${aboveHead.name}: ${e.message}`);
+                continue;
+            }
+        }
+
+        // Also break block at head level if it's solid
+        const atHead = bot.blockAt(new Vec3(x, y + 1, z));
+        if (atHead && atHead.name !== 'air' && atHead.name !== 'water' && !unbreakable.includes(atHead.name)) {
+            try { await bot.dig(atHead, true); await new Promise(r => setTimeout(r, 400)); continue; } catch (e) {}
+        }
+
+        // Jump up
+        bot.controlState.jump = true;
+        bot.controlState.forward = true;
+        await new Promise(r => setTimeout(r, 500));
+        bot.controlState.jump = false;
+        bot.controlState.forward = false;
+        await new Promise(r => setTimeout(r, 200));
     }
+    log(bot, 'goToSurface: exhausted attempts.');
     return false;
 }
 

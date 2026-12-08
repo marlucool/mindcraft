@@ -28,7 +28,7 @@ const ERROR_DEFINITIONS = {
         isFatal: false
     },
     'network_error': {
-        keywords: ['timeout', 'timed out', 'connection lost', 'reset', 'refused', 'keepalive'],
+        keywords: ['timeout', 'timed out', 'connection lost', 'reset', 'refused', 'keepalive', 'socketclosed', 'socket closed', 'endofstream', 'econnreset', 'econnrefused', 'epipe', 'disconnected'],
         msg: 'Network Error: Connection timed out or was lost.',
         isFatal: false
     },
@@ -48,7 +48,7 @@ export const log = (agentName, msg) => {
 
 // Analyzes the kick reason and returns a full, human-readable sentence.
 export function parseKickReason(reason) {
-    if (!reason) return { type: 'unknown', msg: 'Unknown reason (Empty)', isFatal: true };
+    if (!reason) return { type: 'unknown', msg: 'Unknown reason (Empty)', isFatal: false };
     
     const raw = (typeof reason === 'string' ? reason : JSON.stringify(reason)).toLowerCase();
 
@@ -67,12 +67,13 @@ export function parseKickReason(reason) {
         fallback = obj.translate || obj.text || (obj.value?.translate) || raw;
     } catch (_) {}
     
-    return { type: 'other', msg: `Disconnected: ${fallback}`, isFatal: true };
+    // Unknown reasons from socket closure are usually non-fatal (server restart, network blip)
+    return { type: 'other', msg: `Disconnected: ${fallback}`, isFatal: false };
 }
 
 // Centralized handler for disconnections.
 export function handleDisconnection(agentName, reason) {
-    const { type, msg } = parseKickReason(reason);
+    const { type, msg, isFatal } = parseKickReason(reason);
     
     // Format: [LoginGuard] Error Message
     const finalMsg = `[LoginGuard] ${msg}`;
@@ -80,7 +81,7 @@ export function handleDisconnection(agentName, reason) {
     // Only call log once (it handles console printing)
     log(agentName, finalMsg);
     
-    return { type, msg: finalMsg };
+    return { type, msg: finalMsg, isFatal };
 }
 
 // Validates name format.

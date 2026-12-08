@@ -124,7 +124,7 @@ export class Agent {
 
                 // Start autonomous self-prompting when no chat, no saved goal, and no task
                 if (!save_data?.self_prompt && !settings.task) {
-                    await this.self_prompter.start("Explore the world, mine some blocks, or build something interesting. Be proactive and do things on your own.");
+                    await this.self_prompter.start("Go home to village at -517 64 1071. Find sheep nearby for wool/beds. Build iron farm 200-250 blocks from village. Report sheep found and farm done.");
                 }
               
                 if (!load_mem) {
@@ -463,8 +463,15 @@ export class Agent {
         // Use connection handler for runtime disconnects
         this.bot.on('end', (reason) => {
             if (!this._disconnectHandled) {
-                const { msg } = handleDisconnection(this.name, reason);
-                this.cleanKill(msg);
+                this._disconnectHandled = true;
+                const { msg, isFatal } = handleDisconnection(this.name, reason);
+                // Only kill the process on fatal errors (kicked, banned, name conflict).
+                // Non-fatal (network timeout, server restart) should let mindserver reconnect us.
+                if (isFatal) {
+                    this.cleanKill(msg);
+                } else {
+                    console.log('Non-fatal disconnect, letting mindserver handle reconnect:', msg);
+                }
             }
         });
         this.bot.on('death', () => {
@@ -473,8 +480,9 @@ export class Agent {
         });
         this.bot.on('kicked', (reason) => {
             if (!this._disconnectHandled) {
+                this._disconnectHandled = true;
                 const { msg } = handleDisconnection(this.name, reason);
-                this.cleanKill(msg);
+                this.cleanKill(msg); // kicks are always fatal
             }
         });
         this.bot.on('messagestr', async (message, _, jsonMsg) => {
