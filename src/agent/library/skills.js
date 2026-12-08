@@ -1577,9 +1577,7 @@ async function directWalkToGoal(bot, goal) {
     // everything else rather than guessing whether a block is player-placed.
     const safeToDig = new Set([
         'short_grass', 'tall_grass', 'fern', 'large_fern', 'dead_bush',
-        'snow', 'snow_layer', 'vine', 'weeping_vines', 'weeping_vines_plant',
-        'twisting_vines', 'twisting_vines_plant', 'cave_vines', 'cave_vines_plant',
-        'bamboo'
+        'snow', 'snow_layer'
     ]);
 
     try {
@@ -1609,12 +1607,12 @@ async function directWalkToGoal(bot, goal) {
         const aheadZ = Math.floor(cur.z + dirZ * 1.5);
         const fy = Math.floor(cur.y);
 
-        // Dig block at head level if breakable
+        // Clear a lightweight plant at head level only
         const headB = bot.blockAt(new Vec3(aheadX, fy + 1, aheadZ));
         if (headB && safeToDig.has(headB.name)) {
             try { await bot.dig(headB, true); await new Promise(r => setTimeout(r, 500)); continue; } catch(e) {}
         }
-        // Dig block at feet level if breakable  
+        // Clear a lightweight plant at feet level only  
         if (bot.interrupt_code) return false;
         const feetB = bot.blockAt(new Vec3(aheadX, fy, aheadZ));
         if (feetB && safeToDig.has(feetB.name)) {
@@ -1659,10 +1657,14 @@ async function directWalkToGoal(bot, goal) {
                 const side = stuckCount % 2 === 0 ? 'left' : 'right';
                 const perpYaw = yaw + (side === 'left' ? Math.PI/2 : -Math.PI/2);
                 await bot.look(perpYaw, 0, true);
+                if (bot.interrupt_code) return false;
                 bot.controlState.forward = true;
                 bot.controlState[side] = true;
                 bot.controlState.jump = true;
-                await new Promise(r => setTimeout(r, 800));
+                for (let t = 0; t < 800; t += 50) {
+                    await new Promise(r => setTimeout(r, 50));
+                    if (bot.interrupt_code) return false;
+                }
                 bot.controlState.forward = false;
                 bot.controlState[side] = false;
                 bot.controlState.jump = false;
