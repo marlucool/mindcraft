@@ -1279,7 +1279,11 @@ export async function goToPosition(bot, x, y, z, min_distance=2) {
             const segY = Math.floor(cur.y); // stay at current Y level
             segCount++;
             log(bot, `Segment ${segCount}: walking to (${segX.toFixed(0)}, ${segY}, ${segZ.toFixed(0)}), ${Math.round(d)} blocks total remaining.`);
-            await directWalkToGoal(bot, new pf.goals.GoalNear(segX, segY, segZ, 3));
+            const segmentReached = await directWalkToGoal(bot, new pf.goals.GoalNear(segX, segY, segZ, 3));
+            if (!segmentReached || bot.interrupt_code) {
+                log(bot, `Long-distance navigation stopped after segment ${segCount}.`);
+                return false;
+            }
         }
         const finalDist = bot.entity.position.distanceTo(new Vec3(x, y, z));
         if (finalDist <= min_distance + 5) {
@@ -1568,11 +1572,21 @@ async function directWalkToGoal(bot, goal) {
     let stuckCount = 0;
     let lastPos = bot.entity.position.clone();
 
-    const unbreakable = new Set(['stone','andesite','diorite','granite','obsidian','bedrock','deepslate','iron_ore','gold_ore','diamond_ore','emerald_ore','coal_ore','copper_ore','redstone_ore','lapis_ore','netherrack','end_stone','reinforced_deepslate']);
+    // The direct-walk fallback must not tunnel through player builds, storage, farms,
+    // or terrain blocks. Only clear lightweight vegetation and snow; route around
+    // everything else rather than guessing whether a block is player-placed.
+    const safeToDig = new Set([
+        'short_grass', 'tall_grass', 'fern', 'large_fern', 'dead_bush',
+        'snow', 'snow_layer'
+    ]);
 
     try {
     while (Date.now() - startTime < maxTimeMs) {
-        if (bot.interrupt_code) { log(bot, "directWalk: interrupt_code set, continuing walk."); }
+        if (bot.interrupt_code) {
+            bot.clearControlStates?.();
+            log(bot, 'directWalk: interrupted; stopping movement.');
+            return false;
+        }
         const cur = bot.entity.position;
         const dx = tx - cur.x, dz = tz - cur.z;
         const distXZ = Math.sqrt(dx*dx + dz*dz);
@@ -1585,35 +1599,43 @@ async function directWalkToGoal(bot, goal) {
         // Face target using bot.look (yaw only, pitch 0)
         const yaw = Math.atan2(-dx, -dz);
         await bot.look(yaw, 0, true); // force=true to set immediately
+        if (bot.interrupt_code) return false;
 
-        // Check ahead for breakable blocks
+        // Check ahead for safe-to-clear vegetation only
         const dirX = dx / distXZ, dirZ = dz / distXZ;
         const aheadX = Math.floor(cur.x + dirX * 1.5);
         const aheadZ = Math.floor(cur.z + dirZ * 1.5);
         const fy = Math.floor(cur.y);
 
-        // Dig block at head level if breakable
+        // Clear a lightweight plant at head level only
         const headB = bot.blockAt(new Vec3(aheadX, fy + 1, aheadZ));
-        if (headB && headB.name !== 'air' && headB.name !== 'water' && !unbreakable.has(headB.name)) {
+        if (headB && safeToDig.has(headB.name)) {
             try { await bot.dig(headB, true); await new Promise(r => setTimeout(r, 500)); continue; } catch(e) {}
         }
-        // Dig block at feet level if breakable  
+        // Clear a lightweight plant at feet level only  
+        if (bot.interrupt_code) return false;
         const feetB = bot.blockAt(new Vec3(aheadX, fy, aheadZ));
-        if (feetB && feetB.name !== 'air' && feetB.name !== 'water' && !unbreakable.has(feetB.name)) {
+        if (feetB && safeToDig.has(feetB.name)) {
             try { await bot.dig(feetB, true); await new Promise(r => setTimeout(r, 500)); continue; } catch(e) {}
         }
 
         // Walk forward with jump if blocked, in water, or going uphill
-        const isBlocked = (headB && unbreakable.has(headB.name)) || (feetB && unbreakable.has(feetB.name));
+        if (bot.interrupt_code) return false;
+        const isBlocked = (headB && headB.name !== 'air' && headB.name !== 'water' && !safeToDig.has(headB.name)) ||
+            (feetB && feetB.name !== 'air' && feetB.name !== 'water' && !safeToDig.has(feetB.name));
         const inLiquid = bot.entity.isInWater || bot.entity.isInLava;
-        // Check if there's a 1-block step up ahead (jump to climb it)
-        const stepUp = feetB && feetB.name !== 'air' && !unbreakable.has(feetB.name) && bot.entity.onGround;
+        // Jump over a lightweight block/step; do not break it unless it is in safeToDig.
+        const stepUp = feetB && safeToDig.has(feetB.name) && bot.entity.onGround;
         bot.controlState.forward = true;
         bot.controlState.sprint = true; // run instead of walk - 40% faster
         if (isBlocked || inLiquid || stepUp) {
             bot.controlState.jump = true;
         }
         await new Promise(r => setTimeout(r, 500));
+        if (bot.interrupt_code) {
+            bot.clearControlStates?.();
+            return false;
+        }
         bot.controlState.forward = false;
         bot.controlState.sprint = false;
         bot.controlState.jump = false;
@@ -1635,10 +1657,14 @@ async function directWalkToGoal(bot, goal) {
                 const side = stuckCount % 2 === 0 ? 'left' : 'right';
                 const perpYaw = yaw + (side === 'left' ? Math.PI/2 : -Math.PI/2);
                 await bot.look(perpYaw, 0, true);
+                if (bot.interrupt_code) return false;
                 bot.controlState.forward = true;
                 bot.controlState[side] = true;
                 bot.controlState.jump = true;
-                await new Promise(r => setTimeout(r, 800));
+                for (let t = 0; t < 800; t += 50) {
+                    await new Promise(r => setTimeout(r, 50));
+                    if (bot.interrupt_code) return false;
+                }
                 bot.controlState.forward = false;
                 bot.controlState[side] = false;
                 bot.controlState.jump = false;
@@ -1659,7 +1685,9 @@ async function directWalkToGoal(bot, goal) {
     log(bot, `directWalk timed out, ${remaining.toFixed(0)} blocks remaining.`);
     return false;
     } finally {
-        // Restore physicsTick listeners so pathfinder works again next time
+        // Never leave manual movement controls held, including on cancellation/errors.
+        bot.clearControlStates?.();
+        // Restore physicsTick listeners so pathfinder works again next time.
         for (const l of savedListeners) bot.on('physicsTick', l);
     }
 }
