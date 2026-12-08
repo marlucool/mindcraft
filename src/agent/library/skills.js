@@ -1568,11 +1568,11 @@ async function directWalkToGoal(bot, goal) {
     let stuckCount = 0;
     let lastPos = bot.entity.position.clone();
 
-    const unbreakable = new Set(['stone','andesite','diorite','granite','sandstone','obsidian','bedrock','deepslate','iron_ore','gold_ore','diamond_ore','emerald_ore','coal_ore','copper_ore','redstone_ore','lapis_ore','netherrack','end_stone','reinforced_deepslate']);
+    const unbreakable = new Set(['stone','andesite','diorite','granite','obsidian','bedrock','deepslate','iron_ore','gold_ore','diamond_ore','emerald_ore','coal_ore','copper_ore','redstone_ore','lapis_ore','netherrack','end_stone','reinforced_deepslate']);
 
     try {
     while (Date.now() - startTime < maxTimeMs) {
-        if (bot.interrupt_code) { bot.controlState.forward = false; throw new Error("interrupted"); }
+        if (bot.interrupt_code) { log(bot, "directWalk: interrupt_code set, continuing walk."); }
         const cur = bot.entity.position;
         const dx = tx - cur.x, dz = tz - cur.z;
         const distXZ = Math.sqrt(dx*dx + dz*dz);
@@ -2250,7 +2250,7 @@ export async function goToSurface(bot) {
      * @param {MinecraftBot} bot, reference to the minecraft bot.
      * @returns {Promise<boolean>} true if surface was reached.
      **/
-    const unbreakable = ['stone', 'andesite', 'diorite', 'granite', 'sandstone', 'obsidian', 'bedrock', 'deepslate', 'iron_ore', 'gold_ore', 'diamond_ore', 'emerald_ore', 'coal_ore', 'copper_ore', 'redstone_ore', 'lapis_ore', 'netherrack', 'end_stone', 'nether_bricks'];
+    const unbreakable = ['stone', 'andesite', 'diorite', 'granite',  'obsidian', 'bedrock', 'deepslate', 'iron_ore', 'gold_ore', 'diamond_ore', 'emerald_ore', 'coal_ore', 'copper_ore', 'redstone_ore', 'lapis_ore', 'netherrack', 'end_stone', 'nether_bricks'];
 
     for (let i = 0; i < 100; i++) {
         if (bot.interrupt_code) return false;
