@@ -728,8 +728,12 @@ export async function breakBlockAt(bot, x, y, z) {
      * await skills.breakBlockAt(bot, position.x, position.y - 1, position.x);
      **/
     if (x == null || y == null || z == null) throw new Error('Invalid position to break block at.');
-    let block = bot.blockAt(Vec3(x, y, z));
-    if (block.name !== 'air' && block.name !== 'water' && block.name !== 'lava') {
+    let block = bot.blockAt(new Vec3(x, y, z));
+    if (!block) {
+        log(bot, `Cannot break block at ${x}, ${y}, ${z}: world data is not loaded.`);
+        return false;
+    }
+    if (block.name !== 'air' && block.name !== 'water' && block.name !== 'lava')
         if (bot.modes.isOn('cheat')) {
             if (useDelay) { await new Promise(resolve => setTimeout(resolve, blockPlaceDelay)); }
             let msg = '/setblock ' + Math.floor(x) + ' ' + Math.floor(y) + ' ' + Math.floor(z) + ' air';
@@ -744,7 +748,11 @@ export async function breakBlockAt(bot, x, y, z) {
             movements.canPlaceOn = false;
             movements.allow1by1towers = false;
             bot.pathfinder.setMovements(movements);
-            await goToGoal(bot, new pf.goals.GoalNear(pos.x, pos.y, pos.z, 4));
+            const reached = await goToGoal(bot, new pf.goals.GoalNear(pos.x, pos.y, pos.z, 4));
+            if (!reached || bot.entity.position.distanceTo(block.position) > 4.5) {
+                log(bot, `Cannot reach ${block.name} to break it.`);
+                return false;
+            }
         }
         if (bot.game.gameMode !== 'creative') {
             await bot.tool.equipForBlock(block);
@@ -826,12 +834,14 @@ export async function placeBlock(bot, blockType, x, y, z, placeOn='bottom', dont
         if (useDelay) { await new Promise(resolve => setTimeout(resolve, blockPlaceDelay)); }
         let msg = '/setblock ' + Math.floor(x) + ' ' + Math.floor(y) + ' ' + Math.floor(z) + ' ' + blockType;
         bot.chat(msg);
-        if (blockType.includes('door'))
-            if (useDelay) { await new Promise(resolve => setTimeout(resolve, blockPlaceDelay)); }
+        if (blockType.includes('door')) {
+            if (useDelay) await new Promise(resolve => setTimeout(resolve, blockPlaceDelay));
             bot.chat('/setblock ' + Math.floor(x) + ' ' + Math.floor(y+1) + ' ' + Math.floor(z) + ' ' + blockType + '[half=upper]');
-        if (blockType.includes('bed'))
-            if (useDelay) { await new Promise(resolve => setTimeout(resolve, blockPlaceDelay)); }
+        }
+        if (blockType.includes('bed')) {
+            if (useDelay) await new Promise(resolve => setTimeout(resolve, blockPlaceDelay));
             bot.chat('/setblock ' + Math.floor(x) + ' ' + Math.floor(y) + ' ' + Math.floor(z-1) + ' ' + blockType + '[part=head]');
+        }
         log(bot, `Used /setblock to place ${blockType} at ${target_dest}.`);
         return true;
     }
@@ -915,14 +925,27 @@ export async function placeBlock(bot, blockType, x, y, z, placeOn='bottom', dont
         // too close
         let goal = new pf.goals.GoalNear(targetBlock.position.x, targetBlock.position.y, targetBlock.position.z, 2);
         let inverted_goal = new pf.goals.GoalInvert(goal);
-        try { await goToGoal(bot, inverted_goal); } catch(e) {}
+        try {
+            const repositioned = await goToGoal(bot, inverted_goal);
+            if (!repositioned) {
+                log(bot, `Could not move into a safe position to place ${blockType}.`);
+                return false;
+            }
+        } catch (error) {
+            log(bot, `Could not move into a safe position to place ${blockType}: ${error.message}.`);
+            return false;
+        }
     }
     if (bot.entity.position.distanceTo(targetBlock.position) > 4.5) {
         // too far
         let pos = targetBlock.position;
         let movements = new pf.Movements(bot);
         bot.pathfinder.setMovements(movements);
-        await goToGoal(bot, new pf.goals.GoalNear(pos.x, pos.y, pos.z, 4));
+        const reached = await goToGoal(bot, new pf.goals.GoalNear(pos.x, pos.y, pos.z, 4));
+        if (!reached || bot.entity.position.distanceTo(targetBlock.position) > 5) {
+            log(bot, `Could not reach the target to place ${blockType}.`);
+            return false;
+        }
     }
 
     // will throw error if an entity is in the way, and sometimes even if the block was placed
@@ -934,8 +957,21 @@ export async function placeBlock(bot, blockType, x, y, z, placeOn='bottom', dont
             await bot.equip(block_item, 'hand');
             await bot.lookAt(buildOffBlock.position.offset(0.5, 0.5, 0.5));
             await bot.placeBlock(buildOffBlock, faceVec);
+            const placementDeadline = Date.now() + 1500;
+            let placed = false;
+            while (Date.now() < placementDeadline) {
+                const observed = bot.blockAt(target_dest);
+                if (observed && observed.name === blockType) {
+                    placed = true;
+                    break;
+                }
+                await new Promise(resolve => setTimeout(resolve, 100));
+            }
+            if (!placed) {
+                log(bot, `Placement of ${blockType} at ${target_dest} was not confirmed by the server.`);
+                return false;
+            }
             log(bot, `Placed ${blockType} at ${target_dest}.`);
-            await new Promise(resolve => setTimeout(resolve, 200));
             return true;
         }
     } catch (err) {
@@ -1245,18 +1281,22 @@ export async function goToPlayer(bot, username, distance=3) {
 
     bot.modes.pause('self_defense');
     bot.modes.pause('cowardice');
-    let player = bot.players[username].entity
+    const player = bot.players?.[username]?.entity;
     if (!player) {
         log(bot, `Could not find ${username}.`);
         return false;
     }
 
-    distance = Math.max(distance, 0.5);
+    distance = Math.max(Number.isFinite(distance) ? distance : 3, 0.5);
     const goal = new pf.goals.GoalFollow(player, distance);
-
-    await goToGoal(bot, goal, true);
+    const reached = await goToGoal(bot, goal);
+    if (!reached) {
+        log(bot, `Could not reach ${username}.`);
+        return false;
+    }
 
     log(bot, `You have reached ${username}.`);
+    return true;
 }
 
 export async function followPlayer(bot, username, distance=4) {
@@ -1268,9 +1308,8 @@ export async function followPlayer(bot, username, distance=4) {
      * @example
      * await skills.followPlayer(bot, "player");
      **/
-    let player = bot.players[username].entity
-    if (!player)
-        return false;
+    const player = bot.players?.[username]?.entity;
+    if (!player) return false;
 
     const move = new pf.Movements(bot);
     move.digCost = 10;
@@ -1360,14 +1399,19 @@ export async function goToPosition(bot, x, y, z, min_distance=2) {
         while (segCount < maxSegs) {
             if (bot.interrupt_code) return false;
             const cur = bot.entity.position;
-            const dx = x - cur.x, dz = z - cur.z;
+            const dx = x - cur.x, dy = y - cur.y, dz = z - cur.z;
             const d = Math.sqrt(dx*dx + dz*dz);
-            if (d <= min_distance + 2) {
+            const distance3D = Math.sqrt(dx*dx + dy*dy + dz*dz);
+            if (distance3D <= min_distance + 2) {
                 log(bot, `Reached ${x.toFixed(0)}, ${y.toFixed(0)}, ${z.toFixed(0)}.`);
                 return true;
             }
-            // Calculate segment target: 40 blocks toward destination (or final target if closer)
-            const segLen = Math.min(20, d - min_distance);
+            if (d <= min_distance) {
+                log(bot, `Long-distance route reached the target's horizontal area but remains ${Math.round(Math.abs(dy))} blocks away vertically.`);
+                return false;
+            }
+            // Walk in bounded segments toward the destination without reversing when already nearby.
+            const segLen = Math.min(20, Math.max(0, d - min_distance));
             const segX = cur.x + (dx / d) * segLen;
             const segZ = cur.z + (dz / d) * segLen;
             const segY = Math.floor(cur.y); // stay at current Y level
@@ -1687,7 +1731,11 @@ async function directWalkToGoal(bot, goal) {
         if (distanceToGoal <= tolerance) {
             bot.controlState.forward = false;
             log(bot, `directWalk reached target at ${cur.floored()}.`);
-            return true;  // finally will restore listeners
+            return true;
+        }
+        if (distXZ < 0.001) {
+            log(bot, `directWalk cannot reach a target ${dy >= 0 ? 'above' : 'below'} without a horizontal approach.`);
+            return false;
         }
 
         // Face target using bot.look (yaw only, pitch 0)
