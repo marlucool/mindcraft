@@ -906,6 +906,10 @@ export async function placeBlock(bot, blockType, x, y, z, placeOn='bottom', dont
     }
 
     const targetBlock = bot.blockAt(target_dest);
+    if (!targetBlock) {
+        log(bot, `Cannot place ${blockType} at ${target_dest}: target world data is not loaded.`);
+        return false;
+    }
     if (targetBlock.name === blockType || (targetBlock.name === 'grass_block' && blockType === 'dirt')) {
         log(bot, `${blockType} already at ${targetBlock.position}.`);
         return false;
@@ -946,7 +950,7 @@ export async function placeBlock(bot, blockType, x, y, z, placeOn='bottom', dont
 
     for (let d of dirs) {
         const block = bot.blockAt(target_dest.plus(d));
-        if (!empty_blocks.includes(block.name)) {
+        if (block && !empty_blocks.includes(block.name)) {
             buildOffBlock = block;
             faceVec = new Vec3(-d.x, -d.y, -d.z); // invert
             break;
@@ -1325,7 +1329,8 @@ export async function giveToPlayer(bot, itemType, username, num=1) {
     await bot.lookAt(player.position);
     let given = false;
     const onPlayerCollect = (collector, collected) => {
-        if (collector?.username === username && collected?.name === itemType) {
+        if (collector?.username === username && collected?.position &&
+            collected.position.distanceTo(bot.entity.position) <= 8) {
             given = true;
         }
     };
@@ -1767,11 +1772,17 @@ export async function goToGoal(bot, goal) {
         let timedOut = false;
         try {
             const gotoPromise = bot.pathfinder.goto(goal);
-            const timeoutPromise = new Promise((_, reject) => 
-                setTimeout(() => { timedOut = true; reject(new Error('goto timeout')); }, gotoTimeout));
-            await Promise.race([gotoPromise, timeoutPromise]);
-            clearInterval(doorCheckInterval);
-            return true;
+            let timeoutId;
+            const timeoutPromise = new Promise((_, reject) => {
+                timeoutId = setTimeout(() => { timedOut = true; reject(new Error('goto timeout')); }, gotoTimeout);
+            });
+            try {
+                await Promise.race([gotoPromise, timeoutPromise]);
+                return true;
+            } finally {
+                clearTimeout(timeoutId);
+                clearInterval(doorCheckInterval);
+            }
         } catch (err) {
             clearInterval(doorCheckInterval);
             bot.pathfinder.stop();
@@ -1961,9 +1972,9 @@ export async function moveAway(bot, distance) {
             elapsed += stepMs;
             const current = bot.entity.position;
             const ahead = bot.blockAt(new Vec3(
-                current.x + Math.sin(angle) * 1.5,
+                current.x - Math.sin(angle) * 1.5,
                 Math.floor(current.y) + 1,
-                current.z + Math.cos(angle) * 1.5
+                current.z - Math.cos(angle) * 1.5
             ));
             bot.controlState.jump = Boolean(ahead && ahead.name !== 'air' && ahead.name !== 'water');
         }
