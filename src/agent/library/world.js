@@ -148,8 +148,9 @@ export function getNearestBlocks(bot, block_types=null, distance=8, count=10000)
     else {
         if (!Array.isArray(block_types))
             block_types = [block_types];
-        for(let block_type of block_types) {
-            block_ids.push(mc.getBlockId(block_type));
+        for (const blockType of block_types) {
+            const blockId = mc.getBlockId(blockType);
+            if (blockId !== null && blockId !== undefined) block_ids.push(blockId);
         }
     }
     return getNearestBlocksWhere(bot, block_ids, distance, count);  
@@ -213,7 +214,7 @@ export function getNearbyEntities(bot, maxDistance=16) {
 }
 
 export function getNearestEntityWhere(bot, predicate, maxDistance=16) {
-    return bot.nearestEntity(entity => predicate(entity) && bot.entity.position.distanceTo(entity.position) < maxDistance);
+    return bot.nearestEntity(entity => entity?.position && predicate(entity) && bot.entity.position.distanceTo(entity.position) < maxDistance);
 }
 
 
@@ -292,7 +293,7 @@ export function getInventoryCounts(bot) {
      * let hasWoodenPickaxe = inventory['wooden_pickaxe'] > 0;
      **/
     let inventory = {};
-    for (const slot of bot.inventory.slots) {
+    for (const slot of bot.inventory?.slots || []) {
         if (slot != null && slot.name) {
             if (inventory[slot.name] == null) {
                 inventory[slot.name] = 0;
