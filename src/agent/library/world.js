@@ -12,30 +12,37 @@ export function getNearestFreeSpace(bot, size=1, distance=8) {
      * @example
      * let position = world.getNearestFreeSpace(bot, 1, 8);
      **/
-    let empty_pos = bot.findBlocks({
-        matching: (block) => {
-            return block && block.name == 'air';
-        },
-        maxDistance: distance,
-        count: 1000
-    });
-    for (let i = 0; i < empty_pos.length; i++) {
+    let empty_pos = [];
+    try {
+        empty_pos = bot.findBlocks({
+            matching: block => block && block.name === 'air',
+            maxDistance: distance,
+            count: 1000
+        }) || [];
+    } catch (error) {
+        console.warn('findBlocks failed while searching for free space:', error.message);
+        return null;
+    }
+
+    for (const position of empty_pos) {
+        if (!position) continue;
         let empty = true;
-        for (let x = 0; x < size; x++) {
+        for (let x = 0; x < size && empty; x++) {
             for (let z = 0; z < size; z++) {
-                let top = bot.blockAt(empty_pos[i].offset(x, 0, z));
-                let bottom = bot.blockAt(empty_pos[i].offset(x, -1, z));
-                if (!top || !top.name == 'air' || !bottom || bottom.drops.length == 0 || !bottom.diggable) {
+                const top = bot.blockAt(position.offset(x, 0, z));
+                const bottom = bot.blockAt(position.offset(x, -1, z));
+                // The target cell must be empty, and the support must be a real
+                // collidable block. Do not require the support itself to be diggable
+                // or have drops (bedrock and other stable floors are valid support).
+                if (!top || top.name !== 'air' || !bottom || bottom.boundingBox !== 'block') {
                     empty = false;
                     break;
                 }
             }
-            if (!empty) break;
         }
-        if (empty) {
-            return empty_pos[i];
-        }
+        if (empty) return position;
     }
+    return null;
 }
 
 
@@ -159,7 +166,7 @@ export function getNearestBlocksWhere(bot, predicate, distance=8, count=10000) {
         console.warn('findBlocks failed:', e.message);
         positions = [];
     }
-    let blocks = positions.map(position => bot.blockAt(position)).filter(b => b !== null);
+    let blocks = (Array.isArray(positions) ? positions : []).map(position => position ? bot.blockAt(position) : null).filter(Boolean);
     return blocks;
 }
 
