@@ -10,9 +10,9 @@ export function getNearestFreeSpace(bot, size=1, distance=8) {
      * @param {number} distance
      * @returns {Vec3|null}
      */
-    const width = Math.floor(Number(size));
+    const width = Number(size);
     const radius = Number(distance);
-    if (!Number.isFinite(width) || width < 1 ||
+    if (!Number.isInteger(width) || width < 1 ||
         !Number.isFinite(radius) || radius < 0) return null;
 
     let candidates;
@@ -104,8 +104,11 @@ export function getFirstBlockAboveHead(bot, ignore_types=null, distance=32) {
         if (!Array.isArray(ignore_types))
             ignore_types = [ignore_types];
         for (const ignoreType of ignore_types) {
-            const blockId = mc.getBlockId(ignoreType);
-            if (blockId !== null && blockId !== undefined) ignore_blocks.push(ignoreType);
+            // Keep names directly: this also handles air (block ID 0) and keeps the
+            // helper usable before the Minecraft registry has finished initializing.
+            if (typeof ignoreType === 'string' && ignoreType.length > 0) {
+                ignore_blocks.push(ignoreType);
+            }
         }
     }
     // The block above, stops when it finds a solid block .
