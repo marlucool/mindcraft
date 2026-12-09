@@ -84,5 +84,5 @@ test('a raised block is climbed straight on, not slantwise', () => {
     for (let x = -2; x <= 2; x++) for (let z = -2; z <= 2; z++) open.push([x, z]);
     const moves = movesFrom(new pf.Movements(botInWorld(open, [[1, 1], [0, -1]])), 0, 0);
     assert.ok(!moves.includes('1,65,1'), 'no slantwise jump onto the raised block');
-    assert.ok(moves.includes('0,65,-1'), 'the straight jump up is still there');
+    assert.ok(moves.includes('0,65,-1'), `the straight jump up is still there; available moves: ${moves.join(', ')}`);
 });
