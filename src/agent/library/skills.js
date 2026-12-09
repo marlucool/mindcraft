@@ -560,8 +560,10 @@ export async function collectBlock(bot, blockType, num=1, exclude=null) {
      * @example
      * await skills.collectBlock(bot, "oak_log");
      **/
-    if (num < 1) {
-        log(bot, `Invalid number of blocks to collect: ${num}.`);
+    const requested = Math.floor(Number(num));
+    if (typeof blockType !== 'string' || blockType.length === 0 ||
+        !Number.isFinite(requested) || requested < 1) {
+        log(bot, `Invalid block type or number of blocks to collect: ${blockType}, ${num}.`);
         return false;
     }
     let blocktypes = [blockType];
@@ -576,7 +578,7 @@ export async function collectBlock(bot, blockType, num=1, exclude=null) {
     const isLiquid = blockType === 'lava' || blockType === 'water';
 
     let collected = 0;
-    const excludedBlocks = exclude || [];
+    const excludedBlocks = Array.isArray(exclude) ? exclude : [];
     const BLOCK_TIMEOUT_MS = 15000; // 15 second per-block timeout
 
     const movements = new pf.Movements(bot);
@@ -586,7 +588,7 @@ export async function collectBlock(bot, blockType, num=1, exclude=null) {
     // Blocks to ignore safety for, usually next to lava/water
     const unsafeBlocks = ['obsidian'];
 
-    for (let i=0; i<num; i++) {
+    for (let i=0; i<requested; i++) {
         let blocks = world.getNearestBlocksWhere(bot, block => {
             if (!block) {
                 return false;
@@ -637,7 +639,26 @@ export async function collectBlock(bot, blockType, num=1, exclude=null) {
         try {
             let success = false;
             if (isLiquid) {
-                success = await useToolOnBlock(bot, 'bucket', block);
+                const filledBucketName = `${blockType}_bucket`;
+                const previousFilledBucketCount = world.getInventoryCounts(bot)[filledBucketName] || 0;
+                const used = await useToolOnBlock(bot, 'bucket', block);
+                if (used) {
+                    const deadline = Date.now() + 1500;
+                    while (Date.now() < deadline) {
+                        const currentSource = bot.blockAt(block.position);
+                        const filledBucketCount = world.getInventoryCounts(bot)[filledBucketName] || 0;
+                        if (filledBucketCount > previousFilledBucketCount ||
+                            (currentSource && currentSource.name !== blockType)) {
+                            success = true;
+                            break;
+                        }
+                        await new Promise(resolve => setTimeout(resolve, 100));
+                    }
+                }
+                if (!success) {
+                    log(bot, `The ${blockType} source was not collected successfully.`);
+                    excludedBlocks.push({ x: block.position.x, y: block.position.y, z: block.position.z });
+                }
             }
             else if (mc.mustCollectManually(blockType)) {
                 const reached = await goToPosition(bot, block.position.x, block.position.y, block.position.z, 2);
@@ -923,6 +944,11 @@ export async function placeBlock(bot, blockType, x, y, z, placeOn='bottom', dont
             return false;
         }
         await new Promise(resolve => setTimeout(resolve, 200)); // wait for block to break
+        const refreshedTarget = bot.blockAt(target_dest);
+        if (!refreshedTarget || !['air', 'water', 'lava', 'grass', 'short_grass', 'tall_grass', 'snow', 'dead_bush', 'fern'].includes(refreshedTarget.name)) {
+            log(bot, `Could not clear the target position for ${blockType}.`);
+            return false;
+        }
     }
     // get the buildoffblock and facevec based on whichever adjacent block is not empty
     let buildOffBlock = null;
