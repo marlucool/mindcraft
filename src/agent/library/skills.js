@@ -2332,61 +2332,59 @@ export async function activateNearestBlock(bot, type) {
  * @returns {Promise<Object|null>} the villager entity if found and reachable, null otherwise
  */
 async function findAndGoToVillager(bot, id) {
-    id = id+"";
-    const entity = bot.entities[id];
-    
+    const entityId = String(id);
+    let entity = bot.entities?.[entityId];
+
     if (!entity) {
-        log(bot, `Cannot find villager with id ${id}`);
-        let entities = world.getNearbyEntities(bot, 16);
-        let villager_list = "Available villagers:\n";
-        for (let entity of entities) {
-            if (entity.name === 'villager') {
-                if (entity.metadata && entity.metadata[16] === 1) {
-                    villager_list += `${entity.id}: baby villager\n`;
-                } else {
-                    const profession = world.getVillagerProfession(entity);
-                    villager_list += `${entity.id}: ${profession}\n`;
-                }
-            }
+        log(bot, `Cannot find villager with id ${entityId}`);
+        const nearby = world.getNearbyEntities(bot, 16);
+        const villagers = nearby.filter(candidate => candidate.name === 'villager');
+        if (villagers.length === 0) {
+            log(bot, 'No villagers found nearby.');
+        } else {
+            const list = villagers.map(candidate => {
+                const description = candidate.metadata?.[16] === 1
+                    ? 'baby villager'
+                    : world.getVillagerProfession(candidate);
+                return `${candidate.id}: ${description}`;
+            });
+            log(bot, `Available villagers:\n${list.join('\n')}`);
         }
-        if (villager_list === "Available villagers:\n") {
-            log(bot, "No villagers found nearby.");
-            return null;
-        }
-        log(bot, villager_list);
         return null;
     }
-    
-    if (entity.entityType !== bot.registry.entitiesByName.villager.id) {
-        log(bot, 'Entity is not a villager');
+
+    const villagerType = bot.registry?.entitiesByName?.villager?.id;
+    if (!entity.position || (villagerType != null && entity.entityType !== villagerType)) {
+        log(bot, 'The requested entity is not a valid villager.');
         return null;
     }
-    
-    if (entity.metadata && entity.metadata[16] === 1) {
-        log(bot, 'This is either a baby villager or a villager with no job - neither can trade');
+    if (entity.metadata?.[16] === 1) {
+        log(bot, 'This villager is a baby and cannot trade.');
         return null;
     }
-    
-    const distance = bot.entity.position.distanceTo(entity.position);
-    if (distance > 4) {
-        log(bot, `Villager is ${distance.toFixed(1)} blocks away, moving closer...`);
+
+    if (bot.entity.position.distanceTo(entity.position) > 4) {
+        log(bot, `Villager is ${bot.entity.position.distanceTo(entity.position).toFixed(1)} blocks away, moving closer...`);
+        const pausedByUs = !bot.modes.isPaused?.('unstuck');
+        if (pausedByUs) bot.modes.pause('unstuck');
         try {
-            bot.modes.pause('unstuck');
-            const goal = new pf.goals.GoalFollow(entity, 2);
-            await goToGoal(bot, goal);
-            
-            
-            log(bot, 'Successfully reached villager');
-        } catch (err) {
-            log(bot, 'Failed to reach villager - pathfinding error or villager moved');
-            console.log(err);
+            const reached = await goToGoal(bot, new pf.goals.GoalFollow(entity, 2));
+            entity = bot.entities?.[entityId];
+            if (!reached || !entity?.position || bot.entity.position.distanceTo(entity.position) > 4.5) {
+                log(bot, 'Could not reach the villager; it may have moved or become unreachable.');
+                return null;
+            }
+        } catch (error) {
+            log(bot, `Failed to reach villager: ${error.message}.`);
             return null;
         } finally {
-            bot.modes.unpause('unstuck');
+            if (pausedByUs) bot.modes.unpause('unstuck');
         }
     }
-    
-    return entity;
+
+    // Re-resolve after movement so callers never open a stale entity window.
+    entity = bot.entities?.[entityId];
+    return entity?.position ? entity : null;
 }
 
 /**
@@ -2399,32 +2397,31 @@ async function findAndGoToVillager(bot, id) {
  */
 export async function showVillagerTrades(bot, id) {
     const villagerEntity = await findAndGoToVillager(bot, id);
-    if (!villagerEntity) {
-        return false;
-    }
-    
+    if (!villagerEntity) return false;
+
+    let villager = null;
     try {
-        const villager = await bot.openVillager(villagerEntity);
-        
-        if (!villager.trades || villager.trades.length === 0) {
-            log(bot, 'This villager has no trades available - might be sleeping, a baby, or jobless');
-            villager.close();
+        villager = await bot.openVillager(villagerEntity);
+        if (!villager?.trades || villager.trades.length === 0) {
+            log(bot, 'This villager has no trades available; it may be sleeping or not have a profession.');
             return false;
         }
-        
+
         log(bot, `Villager has ${villager.trades.length} available trades:`);
         stringifyTrades(bot, villager.trades).forEach((trade, i) => {
             const tradeInfo = `${i + 1}: ${trade}`;
             console.log(tradeInfo);
             log(bot, tradeInfo);
         });
-        
-        villager.close();
         return true;
-    } catch (err) {
-        log(bot, 'Failed to open villager trading interface - they might be sleeping, a baby, or jobless');
-        console.log('Villager trading error:', err.message);
+    } catch (error) {
+        log(bot, `Failed to open villager trading interface: ${error.message}.`);
         return false;
+    } finally {
+        if (villager?.close) {
+            try { await villager.close(); }
+            catch (error) { log(bot, `Could not close villager trading window: ${error.message}.`); }
+        }
     }
 }
 
@@ -2438,72 +2435,66 @@ export async function showVillagerTrades(bot, id) {
  * @example
  * await skills.tradeWithVillager(bot, "123", "1", "2");
  */
-export async function tradeWithVillager(bot, id, index, count) {
+export async function tradeWithVillager(bot, id, index, count=1) {
     const villagerEntity = await findAndGoToVillager(bot, id);
-    if (!villagerEntity) {
+    if (!villagerEntity) return false;
+
+    const tradeIndex = Number(index) - 1;
+    const requestedCount = Math.floor(Number(count));
+    if (!Number.isInteger(tradeIndex) || tradeIndex < 0 ||
+        !Number.isFinite(requestedCount) || requestedCount < 1) {
+        log(bot, 'Invalid trade index or trade count.');
         return false;
     }
-    
+
+    let villager = null;
     try {
-        const villager = await bot.openVillager(villagerEntity);
-        
-        if (!villager.trades || villager.trades.length === 0) {
-            log(bot, 'This villager has no trades available - might be sleeping, a baby, or jobless');
-            villager.close();
-            return false;
-        }
-        
-        const tradeIndex = parseInt(index) - 1; // Convert to 0-based index
-        const trade = villager.trades[tradeIndex];
-        
-        if (!trade) {
-            log(bot, `Trade ${index} not found. This villager has ${villager.trades.length} trades available.`);
-            villager.close();
-            return false;
-        }
-        
-        if (trade.disabled) {
-            log(bot, `Trade ${index} is currently disabled`);
-            villager.close();
+        villager = await bot.openVillager(villagerEntity);
+        if (!villager?.trades || villager.trades.length === 0) {
+            log(bot, 'This villager has no trades available; it may be sleeping or not have a profession.');
             return false;
         }
 
-        const item_2 = trade.inputItem2 ? stringifyItem(bot, trade.inputItem2)+' ' : '';
-        log(bot, `Trading ${stringifyItem(bot, trade.inputItem1)} ${item_2}for ${stringifyItem(bot, trade.outputItem)}...`);
-        
-        const maxPossibleTrades = trade.maximumNbTradeUses - trade.nbTradeUses;
-        const requestedCount = count;
-        const actualCount = Math.min(requestedCount, maxPossibleTrades);
-        
-        if (actualCount <= 0) {
-            log(bot, `Trade ${index} has been used to its maximum limit`);
-            villager.close();
+        const trade = villager.trades[tradeIndex];
+        if (!trade) {
+            log(bot, `Trade ${index} not found. This villager has ${villager.trades.length} trades available.`);
             return false;
         }
-        
+        if (trade.disabled) {
+            log(bot, `Trade ${index} is currently disabled.`);
+            return false;
+        }
+
+        const maxUses = Number(trade.maximumNbTradeUses) - Number(trade.nbTradeUses);
+        const actualCount = Math.min(requestedCount, Number.isFinite(maxUses) ? maxUses : 0);
+        if (actualCount < 1) {
+            log(bot, `Trade ${index} has been used to its maximum limit.`);
+            return false;
+        }
+
         if (!hasResources(villager.slots, trade, actualCount)) {
-            log(bot, `Don't have enough resources to execute trade ${index} ${actualCount} time(s)`);
-            villager.close();
+            log(bot, `Not enough resources to execute trade ${index} ${actualCount} time(s).`);
             return false;
         }
-        
-        log(bot, `Executing trade ${index} ${actualCount} time(s)...`);
-        
+
+        const item2 = trade.inputItem2 ? `${stringifyItem(bot, trade.inputItem2)} ` : '';
+        log(bot, `Trading ${stringifyItem(bot, trade.inputItem1)} ${item2}for ${stringifyItem(bot, trade.outputItem)}...`);
         try {
             await bot.trade(villager, tradeIndex, actualCount);
-            log(bot, `Successfully traded ${actualCount} time(s)`);
-            villager.close();
+            log(bot, `Successfully traded ${actualCount} time(s).`);
             return true;
-        } catch (tradeErr) {
-            log(bot, 'An error occurred while trying to execute the trade');
-            console.log('Trade execution error:', tradeErr.message);
-            villager.close();
+        } catch (error) {
+            log(bot, `Trade execution failed: ${error.message}.`);
             return false;
         }
-    } catch (err) {
-        log(bot, 'Failed to open villager trading interface');
-        console.log('Villager interface error:', err.message);
+    } catch (error) {
+        log(bot, `Failed to open villager trading interface: ${error.message}.`);
         return false;
+    } finally {
+        if (villager?.close) {
+            try { await villager.close(); }
+            catch (error) { log(bot, `Could not close villager trading window: ${error.message}.`); }
+        }
     }
 }
 
