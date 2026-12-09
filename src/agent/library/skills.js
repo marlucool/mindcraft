@@ -1129,77 +1129,98 @@ export async function putInChest(bot, itemName, num=-1) {
 
 export async function takeFromChest(bot, itemName, num=-1) {
     /**
-     * Take the given item from the nearest chest, potentially from multiple slots.
-     * @param {MinecraftBot} bot, reference to the minecraft bot.
-     * @param {string} itemName, the item or block name to take from the chest.
-     * @param {number} num, the number of items to take from the chest. Defaults to -1, which takes all items.
-     * @returns {Promise<boolean>} true if the item was taken from the chest, false otherwise.
-     * @example
-     * await skills.takeFromChest(bot, "oak_log");
-     * **/
-    let chest = world.getNearestBlock(bot, 'chest', 32);
-    if (!chest) {
-        log(bot, `Could not find a chest nearby.`);
+     * Take the requested quantity of an item from the nearest chest.
+     * @param {MinecraftBot} bot
+     * @param {string} itemName
+     * @param {number} num
+     * @returns {Promise<boolean>}
+     */
+    if (num !== -1 && (!Number.isFinite(num) || num < 1)) {
+        log(bot, `Invalid chest withdrawal quantity: ${num}.`);
         return false;
     }
-    await goToPosition(bot, chest.position.x, chest.position.y, chest.position.z, 2);
-    const chestContainer = await bot.openContainer(chest);
-    
-    // Find all matching items in the chest
-    let matchingItems = chestContainer.containerItems().filter(item => item.name === itemName);
-    if (matchingItems.length === 0) {
-        log(bot, `Could not find any ${itemName} in the chest.`);
-        await chestContainer.close();
-        return false;
-    }
-    
-    let totalAvailable = matchingItems.reduce((sum, item) => sum + item.count, 0);
-    let remaining = num === -1 ? totalAvailable : Math.min(num, totalAvailable);
-    let totalTaken = 0;
-    
-    // Take items from each slot until we've taken enough or run out
-    for (const item of matchingItems) {
-        if (remaining <= 0) break;
-        
-        let toTakeFromSlot = Math.min(remaining, item.count);
-        await chestContainer.withdraw(item.type, null, toTakeFromSlot);
-        
-        totalTaken += toTakeFromSlot;
-        remaining -= toTakeFromSlot;
-    }
-    
-    await chestContainer.close();
-    log(bot, `Successfully took ${totalTaken} ${itemName} from the chest.`);
-    return totalTaken > 0;
-}
 
+    const chest = world.getNearestBlock(bot, 'chest', 32);
+    if (!chest) {
+        log(bot, 'Could not find a chest nearby.');
+        return false;
+    }
+    const reached = await goToPosition(bot, chest.position.x, chest.position.y, chest.position.z, 2);
+    if (!reached || bot.entity.position.distanceTo(chest.position) > 5) {
+        log(bot, 'Could not reach the chest.');
+        return false;
+    }
+
+    let container = null;
+    try {
+        container = await bot.openContainer(chest);
+        const matchingItems = container.containerItems().filter(item => item.name === itemName);
+        const totalAvailable = matchingItems.reduce((sum, item) => sum + item.count, 0);
+        const requested = num === -1 ? totalAvailable : Math.min(num, totalAvailable);
+        if (requested <= 0) {
+            log(bot, `Could not find any ${itemName} in the chest.`);
+            return false;
+        }
+
+        let remaining = requested;
+        let totalTaken = 0;
+        for (const item of matchingItems) {
+            if (remaining <= 0) break;
+            const toTake = Math.min(remaining, item.count);
+            await container.withdraw(item.type, null, toTake);
+            totalTaken += toTake;
+            remaining -= toTake;
+        }
+
+        log(bot, `Successfully took ${totalTaken} ${itemName} from the chest.`);
+        return totalTaken > 0;
+    } catch (error) {
+        log(bot, `Could not take ${itemName} from the chest: ${error.message}.`);
+        return false;
+    } finally {
+        if (container) {
+            try { await container.close(); }
+            catch (error) { log(bot, `Could not close the chest window: ${error.message}.`); }
+        }
+    }
+}
 export async function viewChest(bot) {
     /**
      * View the contents of the nearest chest.
-     * @param {MinecraftBot} bot, reference to the minecraft bot.
-     * @returns {Promise<boolean>} true if the chest was viewed, false otherwise.
-     * @example
-     * await skills.viewChest(bot);
-     * **/
-    let chest = world.getNearestBlock(bot, 'chest', 32);
+     * @param {MinecraftBot} bot
+     * @returns {Promise<boolean>}
+     */
+    const chest = world.getNearestBlock(bot, 'chest', 32);
     if (!chest) {
-        log(bot, `Could not find a chest nearby.`);
+        log(bot, 'Could not find a chest nearby.');
         return false;
     }
-    await goToPosition(bot, chest.position.x, chest.position.y, chest.position.z, 2);
-    const chestContainer = await bot.openContainer(chest);
-    let items = chestContainer.containerItems();
-    if (items.length === 0) {
-        log(bot, `The chest is empty.`);
+    const reached = await goToPosition(bot, chest.position.x, chest.position.y, chest.position.z, 2);
+    if (!reached || bot.entity.position.distanceTo(chest.position) > 5) {
+        log(bot, 'Could not reach the chest.');
+        return false;
     }
-    else {
-        log(bot, `The chest contains:`);
-        for (let item of items) {
-            log(bot, `${item.count} ${item.name}`);
+
+    let container = null;
+    try {
+        container = await bot.openContainer(chest);
+        const items = container.containerItems();
+        if (items.length === 0) {
+            log(bot, 'The chest is empty.');
+        } else {
+            log(bot, 'The chest contains:');
+            for (const item of items) log(bot, `${item.count} ${item.name}`);
+        }
+        return true;
+    } catch (error) {
+        log(bot, `Could not view chest: ${error.message}.`);
+        return false;
+    } finally {
+        if (container) {
+            try { await container.close(); }
+            catch (error) { log(bot, `Could not close the chest window: ${error.message}.`); }
         }
     }
-    await chestContainer.close();
-    return true;
 }
 
 export async function consume(bot, itemName="") {
