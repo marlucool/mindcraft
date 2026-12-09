@@ -596,7 +596,8 @@ export async function collectBlock(bot, blockType, num=1, exclude=null) {
             }
             // Skip blocks we've already failed on
             for (let position of excludedBlocks) {
-                if (!block || !block.position || !position || !position.x) {
+                if (!block?.position || !position ||
+                    position.x == null || position.y == null || position.z == null) {
                     continue;
                 }
                 if (block.position.x === position.x && block.position.y === position.y && block.position.z === position.z) {
@@ -639,25 +640,49 @@ export async function collectBlock(bot, blockType, num=1, exclude=null) {
                 success = await useToolOnBlock(bot, 'bucket', block);
             }
             else if (mc.mustCollectManually(blockType)) {
-                await goToPosition(bot, block.position.x, block.position.y, block.position.z, 2);
-                await bot.dig(block);
+                const reached = await goToPosition(bot, block.position.x, block.position.y, block.position.z, 2);
+                if (!reached) {
+                    log(bot, `Could not reach ${blockType} at ${block.position} to collect it.`);
+                    excludedBlocks.push({ x: block.position.x, y: block.position.y, z: block.position.z });
+                    continue;
+                }
+                const currentBlock = bot.blockAt(block.position);
+                if (!currentBlock || currentBlock.type !== block.type) continue;
+                await bot.dig(currentBlock);
                 await pickupNearbyItems(bot);
                 success = true;
             }
             else {
-                // Wrap collect with timeout to prevent hanging on unreachable blocks
+                // Bound each collection attempt, but cancel and settle the plugin task before
+                // moving to another target. Promise.race alone leaves Mineflayer's task running.
                 const collectPromise = bot.collectBlock.collect(block);
-                const timeoutPromise = new Promise((_, reject) =>
-                    setTimeout(() => reject(new Error(`collect timeout for ${blockType} at ${block.position.x},${block.position.y},${block.position.z}`)), BLOCK_TIMEOUT_MS)
-                );
+                let timeoutId;
+                const timeoutPromise = new Promise((_, reject) => {
+                    timeoutId = setTimeout(() => reject(new Error('collect timeout')), BLOCK_TIMEOUT_MS);
+                });
                 try {
                     await Promise.race([collectPromise, timeoutPromise]);
-                } catch (timeoutErr) {
-                    log(bot, `Timeout collecting ${blockType} at ${block.position.x},${block.position.y},${block.position.z}: ${timeoutErr.message}`);
+                    success = true;
+                } catch (collectError) {
+                    if (collectError?.message !== 'collect timeout') throw collectError;
+
+                    log(bot, `Timeout collecting ${blockType} at ${block.position.x},${block.position.y},${block.position.z}; cancelling the active collection task.`);
+                    try {
+                        if (typeof bot.collectBlock?.cancelTask === 'function') {
+                            await bot.collectBlock.cancelTask();
+                        } else {
+                            bot.pathfinder?.stop();
+                        }
+                    } catch (cancelError) {
+                        log(bot, `Could not cancel the timed-out collection task: ${cancelError.message}.`);
+                        bot.pathfinder?.stop();
+                    }
+                    await collectPromise.catch(() => {});
                     excludedBlocks.push({ x: block.position.x, y: block.position.y, z: block.position.z });
                     continue;
+                } finally {
+                    clearTimeout(timeoutId);
                 }
-                success = true;
             }
             if (success)
                 collected++;
@@ -687,33 +712,48 @@ export async function collectBlock(bot, blockType, num=1, exclude=null) {
 
 export async function pickupNearbyItems(bot) {
     /**
-     * Pick up all nearby items.
-     * @param {MinecraftBot} bot, reference to the minecraft bot.
-     * @returns {Promise<boolean>} true if the items were picked up, false otherwise.
-     * @example
-     * await skills.pickupNearbyItems(bot);
-     **/
+     * Pick up nearby item entities without digging through the world.
+     * @param {MinecraftBot} bot
+     * @returns {Promise<boolean>} true if at least one item entity was collected.
+     */
     const distance = 8;
-    const getNearestItem = bot => bot.nearestEntity(entity => entity.name === 'item' && bot.entity.position.distanceTo(entity.position) < distance);
-    let nearestItem = getNearestItem(bot);
+    const getNearestItem = () => bot.nearestEntity(entity =>
+        entity.name === 'item' && bot.entity.position.distanceTo(entity.position) < distance
+    );
+    let nearestItem = getNearestItem();
     let pickedUp = 0;
-    while (nearestItem) {
-        let movements = new pf.Movements(bot);
+
+    while (nearestItem && !bot.interrupt_code) {
+        const movements = new pf.Movements(bot);
         movements.canDig = false;
         bot.pathfinder.setMovements(movements);
-        await goToGoal(bot, new pf.goals.GoalFollow(nearestItem, 1));
-        await new Promise(resolve => setTimeout(resolve, 200));
-        let prev = nearestItem;
-        nearestItem = getNearestItem(bot);
-        if (prev === nearestItem) {
-            break;
-        }
-        pickedUp++;
-    }
-    log(bot, `Picked up ${pickedUp} items.`);
-    return true;
-}
 
+        const reached = await goToGoal(bot, new pf.goals.GoalFollow(nearestItem, 1));
+        if (!reached) break;
+
+        const deadline = Date.now() + 1500;
+        while (Date.now() < deadline && !bot.interrupt_code &&
+            nearestItem.isValid !== false &&
+            bot.entity.position.distanceTo(nearestItem.position) > 1.2) {
+            await new Promise(resolve => setTimeout(resolve, 100));
+        }
+
+        const stillPresent = Object.values(bot.entities || {}).includes(nearestItem) &&
+            nearestItem.isValid !== false;
+        if (!stillPresent) {
+            pickedUp++;
+            nearestItem = getNearestItem();
+            continue;
+        }
+
+        // A still-visible entity after approaching it may be inaccessible (water, height,
+        // obstruction). Avoid spinning on the same item forever.
+        break;
+    }
+
+    log(bot, `Picked up ${pickedUp} items.`);
+    return pickedUp > 0;
+}
 
 export async function breakBlockAt(bot, x, y, z) {
     /**
@@ -1597,17 +1637,10 @@ export async function goToGoal(bot, goal) {
 
     // Try NON-DESTRUCTIVE pathfinding first - this is the priority
     const nonDestructiveMovements = new pf.Movements(bot);
-    nonDestructiveMovements.blocksCantBreak.clear(); // allow breaking most blocks
-    // But don't break these important blocks
-    const dontBreakBlocks = ['glass', 'glass_pane', 'chest', 'ender_chest', 'furnace', 'crafting_table', 'bed', 'door'];
-    for (let block of dontBreakBlocks) {
-        try { nonDestructiveMovements.blocksCantBreak.add(mc.getBlockId(block)); } catch(e) {}
-    }
     nonDestructiveMovements.allow1by1towers = false;
-    nonDestructiveMovements.canDig = true;
-    nonDestructiveMovements.canPlaceOn = false; // don't place blocks when navigating
-    nonDestructiveMovements.placeCost = 100; // discourage placing
-    nonDestructiveMovements.digCost = 8; // prefer safe detours over breaking terrain
+    nonDestructiveMovements.canDig = false; // first attempt must not damage the world
+    nonDestructiveMovements.canPlaceOn = false;
+    nonDestructiveMovements.placeCost = 100; // don't build temporary paths during ordinary travel
 
     const pathfind_timeout = 3000; // 3 second pathfinding timeout
 
@@ -1646,8 +1679,10 @@ export async function goToGoal(bot, goal) {
 
     // STEP 2: Non-destructive failed, try destructive pathfinding (can break blocks)
     const destructiveMovements = new pf.Movements(bot);
+    destructiveMovements.canDig = true;
     destructiveMovements.canPlaceOn = false;
     destructiveMovements.allow1by1towers = false;
+    destructiveMovements.digCost = 8; // only break terrain when a detour is not viable
     const dResult = await bot.pathfinder.getPathTo(destructiveMovements, goal, pathfind_timeout);
     if (dResult.status === 'success' && dResult.path.length === 0) return true;
     if (dResult.status === 'success' && dResult.path.length > 0) {
