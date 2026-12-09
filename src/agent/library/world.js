@@ -59,7 +59,9 @@ export function getBlockAtPosition(bot, x=0, y=0, z=0) {
      * let blockAbove = world.getBlockAtPosition(bot, 0, 2, 0); since minecraft position is at the feet
      **/
     let block = bot.blockAt(bot.entity.position.offset(x, y, z));
-    if (!block) block = {name: 'air'};
+    // An unloaded chunk is unknown, not air. Reporting air here makes the bot
+    // reason that an unverified position (including the block below it) is safe.
+    if (!block) block = {name: 'unknown'};
        
     return block;
 }
@@ -106,8 +108,9 @@ export function getFirstBlockAboveHead(bot, ignore_types=null, distance=32) {
     let block_above = {name: 'air'};
     let height = 0
     for (let i = 0; i < distance; i++) {
-        let block = bot.blockAt(bot.entity.position.offset(0, i+2, 0));
-        if (!block) block = {name: 'air'};
+        const block = bot.blockAt(bot.entity.position.offset(0, i+2, 0));
+        // Do not scan past an unloaded gap and claim a later block is the first ceiling.
+        if (!block) return 'unknown (incomplete scan)';
         // Ignore and continue
         if (ignore_blocks.includes(block.name)) continue;
         // Defaults to any block
