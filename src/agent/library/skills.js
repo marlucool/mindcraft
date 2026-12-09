@@ -158,7 +158,7 @@ export async function craftRecipe(bot, itemName, num=1) {
     }
 }
 
-export async function wait(bot, milliseconds) {export async function wait(bot, milliseconds) {
+export async function wait(bot, milliseconds) {
     /**
      * Waits for the given number of milliseconds.
      * @param {MinecraftBot} bot, reference to the minecraft bot.
