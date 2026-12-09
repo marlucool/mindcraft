@@ -19,7 +19,7 @@ function fixture(version = '1.21.11') {
         entity: { position: new Vec3(0.5, 64, 0.5), effects: {}, onGround: false,
             velocity: new Vec3(0, 0, 0), attributes: {}, yaw: 0, pitch: 0 },
         entities: {},
-        inventory: { items: () => [] },
+        inventory: { items: () => [], slots: Array(46).fill(null) },
         clearControlStates() {},
         setControlState() {},
         controlState: {},
