@@ -7,12 +7,14 @@ on:
     paths:
       - 'patches/mineflayer-pathfinder+2.4.5.patch'
       - 'tests/pathfinder_*.test.js'
+      - 'tests/world_*.test.js'
       - 'tests/recipe_accounting.test.js'
       - '.github/workflows/pathfinder-tests.yml'
   pull_request:
     paths:
       - 'patches/mineflayer-pathfinder+2.4.5.patch'
       - 'tests/pathfinder_*.test.js'
+      - 'tests/world_*.test.js'
       - 'tests/recipe_accounting.test.js'
       - '.github/workflows/pathfinder-tests.yml'
 
@@ -33,7 +35,7 @@ jobs:
           mkdir -p /tmp/pathfinder-test
           cd /tmp/pathfinder-test
           npm init -y
-          npm install --no-audit --no-fund mineflayer@4.33.0 mineflayer-pathfinder@2.4.5 mineflayer-pvp@1.3.2 prismarine-viewer@1.33.0 minecraft-data@3.97.0 prismarine-block@1.23.0 protodef@1.19.0 vec3@0.1.10 patch-package@8.0.0
+          npm install --no-audit --no-fund mineflayer@4.33.0 mineflayer-pathfinder@2.4.5 mineflayer-pvp@1.3.2 mineflayer-collectblock@1.4.1 mineflayer-auto-eat@3.3.6 mineflayer-armor-manager@2.0.1 prismarine-viewer@1.33.0 minecraft-data@3.97.0 prismarine-block@1.23.0 prismarine-item@1.15.0 protodef@1.19.0 vec3@0.1.10 patch-package@8.0.0
           ln -s /tmp/pathfinder-test/node_modules "$GITHUB_WORKSPACE/node_modules"
           ln -s /tmp/pathfinder-test/package-lock.json "$GITHUB_WORKSPACE/package-lock.json"
       - name: Apply repository's dependency patch
@@ -45,4 +47,4 @@ jobs:
           node --check src/utils/mcdata.js
           node --check src/utils/recipe_accounting.js
       - name: Run pathfinder regression tests
-        run: node --test tests/pathfinder_*.test.js tests/recipe_accounting.test.js
+        run: node --test tests/pathfinder_*.test.js tests/recipe_accounting.test.js tests/world_*.test.js
