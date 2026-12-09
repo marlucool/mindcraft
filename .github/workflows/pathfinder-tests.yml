@@ -36,6 +36,6 @@ jobs:
           npm install --no-audit --no-fund mineflayer-pathfinder@2.4.5 minecraft-data@3.97.0 prismarine-block@1.23.0 vec3@0.1.10 patch-package@8.0.0
           ln -s /tmp/pathfinder-test/node_modules "$GITHUB_WORKSPACE/node_modules"
       - name: Apply repository's dependency patch
-        run: /tmp/pathfinder-test/node_modules/.bin/patch-package --patch-dir patches
+        run: /tmp/pathfinder-test/node_modules/.bin/patch-package mineflayer-pathfinder --patch-dir patches
       - name: Run pathfinder regression tests
         run: node --test tests/pathfinder_*.test.js tests/recipe_accounting.test.js
