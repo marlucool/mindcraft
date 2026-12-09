@@ -4,19 +4,22 @@ import * as mc from '../../utils/mcdata.js';
 
 export function getNearestFreeSpace(bot, size=1, distance=8) {
     /**
-     * Get the nearest empty space with solid blocks beneath it of the given size.
-     * @param {Bot} bot - The bot to get the nearest free space for.
-     * @param {number} size - The (size x size) of the space to find, default 1.
-     * @param {number} distance - The maximum distance to search, default 8.
-     * @returns {Vec3} - The south west corner position of the nearest free space.
-     * @example
-     * let position = world.getNearestFreeSpace(bot, 1, 8);
-     **/
-    let empty_pos = [];
+     * Find a square area of empty space with solid support and two-block headroom.
+     * @param {Bot} bot
+     * @param {number} size
+     * @param {number} distance
+     * @returns {Vec3|null}
+     */
+    const width = Math.floor(Number(size));
+    const radius = Number(distance);
+    if (!Number.isFinite(width) || width < 1 ||
+        !Number.isFinite(radius) || radius < 0) return null;
+
+    let candidates;
     try {
-        empty_pos = bot.findBlocks({
-            matching: block => block && block.name === 'air',
-            maxDistance: distance,
+        candidates = bot.findBlocks({
+            matching: block => block && ['air', 'cave_air', 'void_air'].includes(block.name),
+            maxDistance: radius,
             count: 1000
         }) || [];
     } catch (error) {
@@ -24,27 +27,27 @@ export function getNearestFreeSpace(bot, size=1, distance=8) {
         return null;
     }
 
-    for (const position of empty_pos) {
+    for (const position of candidates) {
         if (!position) continue;
-        let empty = true;
-        for (let x = 0; x < size && empty; x++) {
-            for (let z = 0; z < size; z++) {
-                const top = bot.blockAt(position.offset(x, 0, z));
-                const bottom = bot.blockAt(position.offset(x, -1, z));
-                // The target cell must be empty, and the support must be a real
-                // collidable block. Do not require the support itself to be diggable
-                // or have drops (bedrock and other stable floors are valid support).
-                if (!top || top.name !== 'air' || !bottom || bottom.boundingBox !== 'block') {
-                    empty = false;
+        let valid = true;
+        for (let x = 0; x < width && valid; x++) {
+            for (let z = 0; z < width; z++) {
+                const feet = bot.blockAt(position.offset(x, 0, z));
+                const head = bot.blockAt(position.offset(x, 1, z));
+                const support = bot.blockAt(position.offset(x, -1, z));
+                const clearNames = ['air', 'cave_air', 'void_air'];
+                if (!feet || !clearNames.includes(feet.name) ||
+                    !head || !clearNames.includes(head.name) ||
+                    !support || support.boundingBox !== 'block') {
+                    valid = false;
                     break;
                 }
             }
         }
-        if (empty) return position;
+        if (valid) return position;
     }
     return null;
 }
-
 
 export function getBlockAtPosition(bot, x=0, y=0, z=0) {
      /**
@@ -100,8 +103,9 @@ export function getFirstBlockAboveHead(bot, ignore_types=null, distance=32) {
     else {
         if (!Array.isArray(ignore_types))
             ignore_types = [ignore_types];
-        for(let ignore_type of ignore_types) {
-            if (mc.getBlockId(ignore_type)) ignore_blocks.push(ignore_type);
+        for (const ignoreType of ignore_types) {
+            const blockId = mc.getBlockId(ignoreType);
+            if (blockId !== null && blockId !== undefined) ignore_blocks.push(ignoreType);
         }
     }
     // The block above, stops when it finds a solid block .
@@ -194,7 +198,8 @@ export function getNearestBlock(bot, block_type, distance=16) {
 
 export function getNearbyEntities(bot, maxDistance=16) {
     let entities = [];
-    for (const entity of Object.values(bot.entities)) {
+    for (const entity of Object.values(bot.entities || {})) {
+        if (!entity?.position) continue;
         const distance = entity.position.distanceTo(bot.entity.position);
         if (distance > maxDistance) continue;
         entities.push({ entity: entity, distance: distance });
@@ -215,7 +220,8 @@ export function getNearestEntityWhere(bot, predicate, maxDistance=16) {
 export function getNearbyPlayers(bot, maxDistance) {
     if (maxDistance == null) maxDistance = 16;
     let players = [];
-    for (const entity of Object.values(bot.entities)) {
+    for (const entity of Object.values(bot.entities || {})) {
+        if (!entity?.position) continue;
         const distance = entity.position.distanceTo(bot.entity.position);
         if (distance > maxDistance) continue;
         if (entity.type == 'player' && entity.username != bot.username) {
@@ -251,7 +257,7 @@ export function getVillagerProfession(entity) {
         14: 'Weaponsmith'
     };
     
-    if (entity.metadata && entity.metadata[18]) {
+    if (entity.metadata && entity.metadata[18] !== undefined && entity.metadata[18] !== null) {
         // Check if metadata[18] is an object with villagerProfession property
         if (typeof entity.metadata[18] === 'object' && entity.metadata[18].villagerProfession !== undefined) {
             const professionId = entity.metadata[18].villagerProfession;
@@ -307,13 +313,8 @@ export function getCraftableItems(bot) {
      * let craftableItems = world.getCraftableItems(bot);
      **/
     let table = getNearestBlock(bot, 'crafting_table');
-    if (!table) {
-        for (const item of bot.inventory.items()) {
-            if (item != null && item.name === 'crafting_table') {
-                table = item;
-                break;
-            }
-        }
+    if (!table && bot.inventory.items().some(item => item?.name === 'crafting_table')) {
+        table = true;
     }
     let res = [];
     for (const item of mc.getAllItems()) {
@@ -362,7 +363,8 @@ export function isEntityType(name) {
      * @param {string} name - The name of the entity type to check.
      * @returns {boolean} - True if the name is a valid entity type, false otherwise.
      */
-    return mc.getEntityId(name) !== null;
+    const id = mc.getEntityId(name);
+    return id !== null && id !== undefined;
 }
 
 export function getNearbyPlayerNames(bot) {
@@ -443,5 +445,5 @@ export function getBiomeName(bot) {
      * let biome = world.getBiomeName(bot);
      **/
     const biomeId = bot.world.getBiome(bot.entity.position);
-    return mc.getAllBiomes()[biomeId].name;
+    return mc.getAllBiomes()[biomeId]?.name || 'Unknown';
 }
