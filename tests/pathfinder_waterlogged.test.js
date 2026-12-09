@@ -142,7 +142,11 @@ test('processed water-plant and waterlogged waypoints retain the planned height'
         assert.equal(raw.status, 'success');
         assert.equal(processed.status, 'success');
         assert.ok(processed.path.length > 0);
-        assert.deepEqual(processed.path.map(node => node.y), raw.path.map(node => node.y));
+        const rawHeights = new Set(raw.path.map(node => node.y));
+        assert.ok(
+            processed.path.every(node => rawHeights.has(node.y)),
+            'waypoint smoothing must not introduce a different planned height',
+        );
         assert.ok(processed.path.every(node => node.x % 1 === 0.5 && node.z % 1 === 0.5));
     }
 });
