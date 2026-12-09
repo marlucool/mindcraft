@@ -7,6 +7,7 @@ import { plugin as pvp } from 'mineflayer-pvp';
 import { plugin as collectblock } from 'mineflayer-collectblock';
 import { plugin as autoEat } from 'mineflayer-auto-eat';
 import plugin from 'mineflayer-armor-manager';
+import { ingredientsFromPrismarineRecipe as countRecipeIngredients, calculateLimitingResource } from './recipe_accounting.js';
 const armorManager = plugin;
 let mc_version = settings.minecraft_version;
 let mcdata = null;
@@ -380,47 +381,10 @@ export function makeItem(name, amount=1) {
  * @returns {Object<mc.ItemName, number>} an object describing the number of each ingredient.
  */
 export function ingredientsFromPrismarineRecipe(recipe) {
-    let requiredIngedients = {};
-    if (recipe.inShape)
-        for (const ingredient of recipe.inShape.flat()) {
-            if(ingredient.id<0) continue; //prismarine-recipe uses id -1 as an empty crafting slot
-            const ingredientName = getItemName(ingredient.id);
-            requiredIngedients[ingredientName] ??=0;
-            requiredIngedients[ingredientName] += ingredient.count;
-        }
-    if (recipe.ingredients)
-        for (const ingredient of recipe.ingredients) {
-            if(ingredient.id<0) continue;
-            const ingredientName = getItemName(ingredient.id);
-            requiredIngedients[ingredientName] ??=0;
-            requiredIngedients[ingredientName] -= ingredient.count;
-            //Yes, the `-=` is intended.
-            //prismarine-recipe uses positive numbers for the shaped ingredients but negative for unshaped.
-            //Why this is the case is beyond my understanding.
-        }
-    return requiredIngedients;
+    return countRecipeIngredients(recipe, getItemName);
 }
 
-/**
- * Calculates the number of times an action, such as a crafing recipe, can be completed before running out of resources.
- * @template T - doesn't have to be an item. This could be any resource.
- * @param {Object.<T, number>} availableItems - The resources available; e.g, `{'cobble_stone': 7, 'stick': 10}`
- * @param {Object.<T, number>} requiredItems - The resources required to complete the action once; e.g, `{'cobble_stone': 3, 'stick': 2}`
- * @param {boolean} discrete - Is the action discrete?
- * @returns {{num: number, limitingResource: (T | null)}} the number of times the action can be completed and the limmiting resource; e.g `{num: 2, limitingResource: 'cobble_stone'}`
- */
-export function calculateLimitingResource(availableItems, requiredItems, discrete=true) {
-    let limitingResource = null;
-    let num = Infinity;
-    for (const itemType in requiredItems) {
-        if (availableItems[itemType] < requiredItems[itemType] * num) {
-            limitingResource = itemType;
-            num = availableItems[itemType] / requiredItems[itemType];
-        }
-    }
-    if(discrete) num = Math.floor(num);
-    return {num, limitingResource}
-}
+export { calculateLimitingResource };
 
 let loopingItems = new Set();
 
