@@ -84,7 +84,8 @@ diff --git a/node_modules/mineflayer-pathfinder/index.js b/node_modules/mineflay
 +      // the walk simulation can never reach â the bot stands in the open doorway until 'stuck'
 +      const doorway = stateMovements && stateMovements.openable && b && stateMovements.openable.has(b.type)
 +      const bamboo = b && b.name === 'bamboo'
-+      const liquid = b && b.boundingBox === 'empty' && (stateMovements.liquids.has(b.type) || b.isWaterlogged === true)
++      const properties = b && typeof b.getProperties === 'function' ? b.getProperties() : (b && b._properties) || {}
++      const liquid = b && ((b.boundingBox === 'empty' && stateMovements.liquids.has(b.type)) || b.isWaterlogged === true || properties.waterlogged === true)
 +      if (b && (liquid || doorway || bamboo || ((b.type === ladderId || b.type === vineId) && i + 1 < path.length && path[i + 1].y < curPoint.y))) {
          curPoint.x = Math.floor(curPoint.x) + 0.5
          curPoint.y = Math.floor(curPoint.y)
