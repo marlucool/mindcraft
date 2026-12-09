@@ -68,7 +68,7 @@ diff --git a/node_modules/mineflayer-pathfinder/index.js b/node_modules/mineflay
    }
  
    bot.on('physicsTick', monitorMovement)
-@@ -168,9 +181,18 @@
+@@ -168,9 +181,19 @@
    function postProcessPath (path) {
      for (let i = 0; i < path.length; i++) {
        const curPoint = path[i]
