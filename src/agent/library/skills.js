@@ -36,85 +36,129 @@ async function equipHighestAttack(bot) {
 export async function craftRecipe(bot, itemName, num=1) {
     /**
      * Attempt to craft the given item name from a recipe. May craft many items.
-     * @param {MinecraftBot} bot, reference to the minecraft bot.
-     * @param {string} itemName, the item name to craft.
-     * @returns {Promise<boolean>} true if the recipe was crafted, false otherwise.
-     * @example
-     * await skills.craftRecipe(bot, "stick");
-     **/
+     * @param {MinecraftBot} bot
+     * @param {string} itemName
+     * @param {number} num
+     * @returns {Promise<boolean>}
+     */
     let placedTable = false;
+    const requestedCrafts = Math.floor(Number(num));
+    try {
+        if (!Number.isFinite(requestedCrafts) || requestedCrafts < 1) {
+            log(bot, `Invalid number of crafts requested: ${num}.`);
+            return false;
+        }
 
-    if (mc.getItemCraftingRecipes(itemName).length == 0) {
-        log(bot, `${itemName} is either not an item, or it does not have a crafting recipe!`);
-        return false;
-    }
+        const craftingRecipes = mc.getItemCraftingRecipes(itemName);
+        if (!Array.isArray(craftingRecipes) || craftingRecipes.length === 0) {
+            log(bot, `${itemName} is either not an item, or it does not have a crafting recipe!`);
+            return false;
+        }
 
-    // get recipes that don't require a crafting table
-    let recipes = bot.recipesFor(mc.getItemId(itemName), null, 1, null); 
-    let craftingTable = null;
-    const craftingTableRange = 16;
-    placeTable: if (!recipes || recipes.length === 0) {
-        recipes = bot.recipesFor(mc.getItemId(itemName), null, 1, true);
-        if(!recipes || recipes.length === 0) break placeTable; //Don't bother going to the table if we don't have the required resources.
+        // Prefer a recipe that does not require a crafting table.
+        let recipes = bot.recipesFor(mc.getItemId(itemName), null, 1, null);
+        let craftingTable = null;
+        const craftingTableRange = 16;
 
-        // Look for crafting table
-        craftingTable = world.getNearestBlock(bot, 'crafting_table', craftingTableRange);
-        if (craftingTable === null){
+        placeTable: if (!recipes || recipes.length === 0) {
+            recipes = bot.recipesFor(mc.getItemId(itemName), null, 1, true);
+            if (!recipes || recipes.length === 0) break placeTable;
 
-            // Try to place crafting table
-            let hasTable = world.getInventoryCounts(bot)['crafting_table'] > 0;
-            if (hasTable) {
-                let pos = world.getNearestFreeSpace(bot, 1, 6);
-                await placeBlock(bot, 'crafting_table', pos.x, pos.y, pos.z);
-                craftingTable = world.getNearestBlock(bot, 'crafting_table', craftingTableRange);
-                if (craftingTable) {
-                    recipes = bot.recipesFor(mc.getItemId(itemName), null, 1, craftingTable);
-                    placedTable = true;
+            craftingTable = world.getNearestBlock(bot, 'crafting_table', craftingTableRange);
+            if (!craftingTable) {
+                if ((world.getInventoryCounts(bot).crafting_table || 0) < 1) {
+                    log(bot, `Crafting ${itemName} requires a crafting table.`);
+                    return false;
                 }
+
+                const pos = world.getNearestFreeSpace(bot, 1, 6);
+                if (!pos) {
+                    log(bot, `Could not find a safe space to place a crafting table for ${itemName}.`);
+                    return false;
+                }
+                if (!await placeBlock(bot, 'crafting_table', pos.x, pos.y, pos.z)) {
+                    log(bot, `Could not place a crafting table for ${itemName}.`);
+                    return false;
+                }
+
+                craftingTable = world.getNearestBlock(bot, 'crafting_table', craftingTableRange);
+                if (!craftingTable) {
+                    const atPosition = bot.blockAt(pos);
+                    if (atPosition?.name === 'crafting_table') craftingTable = atPosition;
+                }
+                if (!craftingTable) {
+                    log(bot, `The crafting table placement for ${itemName} could not be verified.`);
+                    return false;
+                }
+                placedTable = true;
             }
-            else {
-                log(bot, `Crafting ${itemName} requires a crafting table.`)
+
+            recipes = bot.recipesFor(mc.getItemId(itemName), null, 1, craftingTable);
+        }
+
+        if (!recipes || recipes.length === 0) {
+            const requirement = Object.entries(craftingRecipes[0]?.[0] || {})
+                .map(([key, value]) => `${key}: ${value}`).join(', ');
+            log(bot, `You do not have the resources to craft a ${itemName}.${requirement ? ` It requires: ${requirement}.` : ''}`);
+            return false;
+        }
+
+        if (craftingTable && bot.entity.position.distanceTo(craftingTable.position) > 4) {
+            const reached = await goToNearestBlock(bot, 'crafting_table', 4, craftingTableRange);
+            if (!reached) {
+                log(bot, 'Could not reach the crafting table.');
                 return false;
             }
         }
-        else {
-            recipes = bot.recipesFor(mc.getItemId(itemName), null, 1, craftingTable);
+
+        const recipe = recipes[0];
+        const inventory = world.getInventoryCounts(bot);
+        const requiredIngredients = mc.ingredientsFromPrismarineRecipe(recipe);
+        const craftLimit = mc.calculateLimitingResource(inventory, requiredIngredients);
+        const craftsToMake = Math.min(craftLimit.num, requestedCrafts);
+
+        if (!Number.isFinite(craftsToMake) || craftsToMake < 1) {
+            log(bot, `You do not have the resources to craft a ${itemName}.`);
+            return false;
         }
-    }
-    if (!recipes || recipes.length === 0) {
-        log(bot, `You do not have the resources to craft a ${itemName}. It requires: ${Object.entries(mc.getItemCraftingRecipes(itemName)[0][0]).map(([key, value]) => `${key}: ${value}`).join(', ')}.`);
+
+        const previousCount = inventory[itemName] || 0;
+        await bot.craft(recipe, craftsToMake, craftingTable);
+
+        // Mineflayer can resolve the craft promise before its inventory cache updates.
+        const outputPerCraft = Number(recipe.result?.count);
+        const expectedCount = previousCount + (Number.isFinite(outputPerCraft) && outputPerCraft > 0 ? outputPerCraft : 1) * craftsToMake;
+        const inventoryDeadline = Date.now() + 2000;
+        let newCount = world.getInventoryCounts(bot)[itemName] || 0;
+        while (newCount < expectedCount && Date.now() < inventoryDeadline) {
+            if (!await wait(bot, 50)) break;
+            newCount = world.getInventoryCounts(bot)[itemName] || 0;
+        }
+
+        if (craftLimit.num < requestedCrafts) {
+            log(bot, `Not enough ${craftLimit.limitingResource} to craft ${requestedCrafts}, crafted ${craftsToMake}. You now have ${newCount} ${itemName}.`);
+        } else {
+            log(bot, `Successfully crafted ${itemName}, you now have ${newCount} ${itemName}.`);
+        }
+
+        if (bot.armorManager?.equipAll) {
+            try { await bot.armorManager.equipAll(); }
+            catch (error) { log(bot, `Crafted ${itemName}, but could not auto-equip crafted armor: ${error.message}.`); }
+        }
+        return true;
+    } finally {
         if (placedTable) {
-            await collectBlock(bot, 'crafting_table', 1);
+            try {
+                const recovered = await collectBlock(bot, 'crafting_table', 1);
+                if (!recovered) log(bot, 'Could not recover the temporary crafting table.');
+            } catch (error) {
+                log(bot, `Could not recover the temporary crafting table: ${error.message}.`);
+            }
         }
-        return false;
     }
-    
-    if (craftingTable && bot.entity.position.distanceTo(craftingTable.position) > 4) {
-        await goToNearestBlock(bot, 'crafting_table', 4, craftingTableRange);
-    }
-
-    const recipe = recipes[0];
-    console.log('crafting...');
-    //Check that the agent has sufficient items to use the recipe `num` times.
-    const inventory = world.getInventoryCounts(bot); //Items in the agents inventory
-    const requiredIngredients = mc.ingredientsFromPrismarineRecipe(recipe); //Items required to use the recipe once.
-    const craftLimit = mc.calculateLimitingResource(inventory, requiredIngredients);
-    
-    await bot.craft(recipe, Math.min(craftLimit.num, num), craftingTable);
-    if(craftLimit.num<num) log(bot, `Not enough ${craftLimit.limitingResource} to craft ${num}, crafted ${craftLimit.num}. You now have ${world.getInventoryCounts(bot)[itemName]} ${itemName}.`);
-    else log(bot, `Successfully crafted ${itemName}, you now have ${world.getInventoryCounts(bot)[itemName]} ${itemName}.`);
-    if (placedTable) {
-        await collectBlock(bot, 'crafting_table', 1);
-    }
-
-    //Equip any armor the bot may have crafted.
-    //There is probablly a more efficient method than checking the entire inventory but this is all mineflayer-armor-manager provides. :P
-    bot.armorManager.equipAll(); 
-
-    return true;
 }
 
-export async function wait(bot, milliseconds) {
+export async function wait(bot, milliseconds) {export async function wait(bot, milliseconds) {
     /**
      * Waits for the given number of milliseconds.
      * @param {MinecraftBot} bot, reference to the minecraft bot.
@@ -141,176 +185,216 @@ export async function wait(bot, milliseconds) {
 
 export async function smeltItem(bot, itemName, num=1) {
     /**
-     * Puts 1 coal in furnace and smelts the given item name, waits until the furnace runs out of fuel or input items.
-     * @param {MinecraftBot} bot, reference to the minecraft bot.
-     * @param {string} itemName, the item name to smelt. Ores must contain "raw" like raw_iron.
-     * @param {number} num, the number of items to smelt. Defaults to 1.
-     * @returns {Promise<boolean>} true if the item was smelted, false otherwise. Fail
-     * @example
-     * await skills.smeltItem(bot, "raw_iron");
-     * await skills.smeltItem(bot, "beef");
-     **/
-
+     * Smelt the requested quantity and always close the furnace window before cleanup.
+     * @param {MinecraftBot} bot
+     * @param {string} itemName
+     * @param {number} num
+     * @returns {Promise<boolean>}
+     */
     if (!mc.isSmeltable(itemName)) {
         log(bot, `Cannot smelt ${itemName}. Hint: make sure you are smelting the 'raw' item.`);
         return false;
     }
 
+    const requested = Math.floor(Number(num));
+    if (!Number.isFinite(requested) || requested < 1) {
+        log(bot, `Invalid smelting quantity: ${num}.`);
+        return false;
+    }
+
     let placedFurnace = false;
-    let furnaceBlock = undefined;
-    const furnaceRange = 16;
-    furnaceBlock = world.getNearestBlock(bot, 'furnace', furnaceRange);
-    if (!furnaceBlock){
-        // Try to place furnace
-        let hasFurnace = world.getInventoryCounts(bot)['furnace'] > 0;
-        if (hasFurnace) {
-            let pos = world.getNearestFreeSpace(bot, 1, furnaceRange);
-            await placeBlock(bot, 'furnace', pos.x, pos.y, pos.z);
-            furnaceBlock = world.getNearestBlock(bot, 'furnace', furnaceRange);
-            placedFurnace = true;
-        }
-    }
-    if (!furnaceBlock){
-        log(bot, `There is no furnace nearby and you have no furnace.`)
-        return false;
-    }
-    if (bot.entity.position.distanceTo(furnaceBlock.position) > 4) {
-        await goToNearestBlock(bot, 'furnace', 4, furnaceRange);
-    }
-    bot.modes.pause('unstuck');
-    await bot.lookAt(furnaceBlock.position);
-
-    console.log('smelting...');
-    const furnace = await bot.openFurnace(furnaceBlock);
-    // check if the furnace is already smelting something
-    let input_item = furnace.inputItem();
-    if (input_item && input_item.type !== mc.getItemId(itemName) && input_item.count > 0) {
-        // TODO: check if furnace is currently burning fuel. furnace.fuel is always null, I think there is a bug.
-        // This only checks if the furnace has an input item, but it may not be smelting it and should be cleared.
-        log(bot, `The furnace is currently smelting ${mc.getItemName(input_item.type)}.`);
-        if (placedFurnace)
-            await collectBlock(bot, 'furnace', 1);
-        return false;
-    }
-    // check if the bot has enough items to smelt
-    let inv_counts = world.getInventoryCounts(bot);
-    if (!inv_counts[itemName] || inv_counts[itemName] < num) {
-        log(bot, `You do not have enough ${itemName} to smelt.`);
-        if (placedFurnace)
-            await collectBlock(bot, 'furnace', 1);
-        return false;
-    }
-
-    // fuel the furnace
-    if (!furnace.fuelItem()) {
-        let fuel = mc.getSmeltingFuel(bot);
-        if (!fuel) {
-            log(bot, `You have no fuel to smelt ${itemName}, you need coal, charcoal, or wood.`);
-            if (placedFurnace)
-                await collectBlock(bot, 'furnace', 1);
+    let furnaceBlock = world.getNearestBlock(bot, 'furnace', 16);
+    if (!furnaceBlock && (world.getInventoryCounts(bot).furnace || 0) > 0) {
+        const pos = world.getNearestFreeSpace(bot, 1, 16);
+        if (!pos) {
+            log(bot, 'Could not find a safe space to place a furnace.');
             return false;
         }
-        log(bot, `Using ${fuel.name} as fuel.`);
-
-        const put_fuel = Math.ceil(num / mc.getFuelSmeltOutput(fuel.name));
-
-        if (fuel.count < put_fuel) {
-            log(bot, `You don't have enough ${fuel.name} to smelt ${num} ${itemName}; you need ${put_fuel}.`);
-            if (placedFurnace)
-                await collectBlock(bot, 'furnace', 1);
+        if (!await placeBlock(bot, 'furnace', pos.x, pos.y, pos.z)) {
+            log(bot, 'Could not place a furnace.');
             return false;
         }
-        await furnace.putFuel(fuel.type, null, put_fuel);
-        log(bot, `Added ${put_fuel} ${mc.getItemName(fuel.type)} to furnace fuel.`);
-        console.log(`Added ${put_fuel} ${mc.getItemName(fuel.type)} to furnace fuel.`)
+        furnaceBlock = world.getNearestBlock(bot, 'furnace', 16);
+        if (!furnaceBlock) {
+            const atPosition = bot.blockAt(pos);
+            if (atPosition?.name === 'furnace') furnaceBlock = atPosition;
+        }
+        if (!furnaceBlock) {
+            log(bot, 'Furnace placement could not be verified.');
+            return false;
+        }
+        placedFurnace = true;
     }
-    // put the items in the furnace
-    await furnace.putInput(mc.getItemId(itemName), null, num);
-    // wait for the items to smelt
-    let total = 0;
-    let smelted_item = null;
-    await new Promise(resolve => setTimeout(resolve, 200));
-    let last_collected = Date.now();
-    while (total < num) {
-        await new Promise(resolve => setTimeout(resolve, 1000));
-        if (furnace.outputItem()) {
-            smelted_item = await furnace.takeOutput();
-            if (smelted_item) {
-                total += smelted_item.count;
-                last_collected = Date.now();
+
+    if (!furnaceBlock) {
+        log(bot, 'There is no furnace nearby and you do not have a furnace to place.');
+        return false;
+    }
+
+    let furnace = null;
+    let unstuckPaused = false;
+    try {
+        if (bot.entity.position.distanceTo(furnaceBlock.position) > 4) {
+            const reached = await goToNearestBlock(bot, 'furnace', 4, 16);
+            if (!reached) {
+                log(bot, 'Could not reach the furnace.');
+                return false;
             }
         }
-        if (Date.now() - last_collected > 11000) {
-            break; // if nothing has been collected in 11 seconds, stop
-        }
-        if (bot.interrupt_code) {
-            break;
-        }
-    }
-    // take all remaining in input/fuel slots
-    if (furnace.inputItem()) {
-        await furnace.takeInput();
-    }
-    if (furnace.fuelItem()) {
-        await furnace.takeFuel();
-    }
 
-    await bot.closeWindow(furnace);
+        if (bot.modes?.pause) {
+            bot.modes.pause('unstuck');
+            unstuckPaused = true;
+        }
+        await bot.lookAt(furnaceBlock.position);
+        furnace = await bot.openFurnace(furnaceBlock);
 
-    if (placedFurnace) {
-        await collectBlock(bot, 'furnace', 1);
-    }
-    if (total === 0) {
-        log(bot, `Failed to smelt ${itemName}.`);
+        const itemId = mc.getItemId(itemName);
+        const inputItem = furnace.inputItem();
+        if (inputItem && inputItem.type !== itemId && inputItem.count > 0) {
+            log(bot, `The furnace is currently smelting ${mc.getItemName(inputItem.type)}.`);
+            return false;
+        }
+
+        const inventory = world.getInventoryCounts(bot);
+        if ((inventory[itemName] || 0) < requested) {
+            log(bot, `You do not have enough ${itemName} to smelt ${requested}.`);
+            return false;
+        }
+
+        const activeFuel = Number(furnace.fuel);
+        if (!furnace.fuelItem() && !(Number.isFinite(activeFuel) && activeFuel > 0)) {
+            const fuel = mc.getSmeltingFuel(bot);
+            if (!fuel) {
+                log(bot, `You have no fuel to smelt ${itemName}; you need coal, charcoal, or wood.`);
+                return false;
+            }
+
+            const fuelOutput = Number(mc.getFuelSmeltOutput(fuel.name));
+            if (!Number.isFinite(fuelOutput) || fuelOutput <= 0) {
+                log(bot, `The fuel value for ${fuel.name} could not be determined.`);
+                return false;
+            }
+
+            const fuelNeeded = Math.ceil(requested / fuelOutput);
+            if (fuel.count < fuelNeeded) {
+                log(bot, `You do not have enough ${fuel.name} to smelt ${requested} ${itemName}; you need ${fuelNeeded}.`);
+                return false;
+            }
+            await furnace.putFuel(fuel.type, null, fuelNeeded);
+            log(bot, `Added ${fuelNeeded} ${mc.getItemName(fuel.type)} to furnace fuel.`);
+        }
+
+        await furnace.putInput(itemId, null, requested);
+
+        let total = 0;
+        let smeltedItem = null;
+        let lastProgress = Number(furnace.progress);
+        let lastFuel = Number(furnace.fuel);
+        let lastProgressAt = Date.now();
+
+        while (total < requested && !bot.interrupt_code) {
+            await new Promise(resolve => setTimeout(resolve, 500));
+            if (bot.interrupt_code) break;
+
+            const currentProgress = Number(furnace.progress);
+            const currentFuel = Number(furnace.fuel);
+            if ((Number.isFinite(currentProgress) && currentProgress !== lastProgress) ||
+                (Number.isFinite(currentFuel) && currentFuel !== lastFuel)) {
+                lastProgressAt = Date.now();
+                if (Number.isFinite(currentProgress)) lastProgress = currentProgress;
+                if (Number.isFinite(currentFuel)) lastFuel = currentFuel;
+            }
+
+            if (furnace.outputItem()) {
+                const output = await furnace.takeOutput();
+                if (output) {
+                    smeltedItem = output;
+                    total += output.count;
+                    lastProgressAt = Date.now();
+                }
+            }
+
+            if (Date.now() - lastProgressAt > 30000) break;
+        }
+
+        // Return unfinished input and unused fuel to inventory on timeout or interruption.
+        if (furnace.inputItem()) await furnace.takeInput();
+        if (furnace.fuelItem()) await furnace.takeFuel();
+
+        if (total === 0) {
+            log(bot, `Failed to smelt ${itemName}.`);
+            return false;
+        }
+        if (total < requested) {
+            log(bot, `Only smelted ${total} ${mc.getItemName(smeltedItem.type)}.`);
+            return false;
+        }
+
+        log(bot, `Successfully smelted ${itemName}, got ${total} ${mc.getItemName(smeltedItem.type)}.`);
+        return true;
+    } catch (error) {
+        log(bot, `Smelting ${itemName} failed: ${error.message}.`);
         return false;
+    } finally {
+        if (furnace) {
+            try { await bot.closeWindow(furnace); }
+            catch (error) { log(bot, `Could not close the furnace window: ${error.message}.`); }
+        }
+        if (unstuckPaused && bot.modes?.unpause) {
+            try { bot.modes.unpause('unstuck'); }
+            catch (error) { log(bot, `Could not resume unstuck mode: ${error.message}.`); }
+        }
+        if (placedFurnace) {
+            try {
+                const recovered = await collectBlock(bot, 'furnace', 1);
+                if (!recovered) log(bot, 'Could not recover the temporary furnace.');
+            } catch (error) {
+                log(bot, `Could not recover the temporary furnace: ${error.message}.`);
+            }
+        }
     }
-    if (total < num) {
-        log(bot, `Only smelted ${total} ${mc.getItemName(smelted_item.type)}.`);
-        return false;
-    }
-    log(bot, `Successfully smelted ${itemName}, got ${total} ${mc.getItemName(smelted_item.type)}.`);
-    return true;
 }
 
 export async function clearNearestFurnace(bot) {
     /**
      * Clears the nearest furnace of all items.
-     * @param {MinecraftBot} bot, reference to the minecraft bot.
-     * @returns {Promise<boolean>} true if the furnace was cleared, false otherwise.
-     * @example
-     * await skills.clearNearestFurnace(bot);
-     **/
-    let furnaceBlock = world.getNearestBlock(bot, 'furnace', 32);
+     * @param {MinecraftBot} bot
+     * @returns {Promise<boolean>}
+     */
+    const furnaceBlock = world.getNearestBlock(bot, 'furnace', 32);
     if (!furnaceBlock) {
-        log(bot, `No furnace nearby to clear.`);
+        log(bot, 'No furnace nearby to clear.');
         return false;
     }
     if (bot.entity.position.distanceTo(furnaceBlock.position) > 4) {
-        await goToNearestBlock(bot, 'furnace', 4, 32);
+        const reached = await goToNearestBlock(bot, 'furnace', 4, 32);
+        if (!reached) return false;
     }
 
-    console.log('clearing furnace...');
-    const furnace = await bot.openFurnace(furnaceBlock);
-    console.log('opened furnace...')
-    // take the items out of the furnace
-    let smelted_item, intput_item, fuel_item;
-    if (furnace.outputItem())
-        smelted_item = await furnace.takeOutput();
-    if (furnace.inputItem())
-        intput_item = await furnace.takeInput();
-    if (furnace.fuelItem())
-        fuel_item = await furnace.takeFuel();
-    console.log(smelted_item, intput_item, fuel_item)
-    let smelted_name = smelted_item ? `${smelted_item.count} ${smelted_item.name}` : `0 smelted items`;
-    let input_name = intput_item ? `${intput_item.count} ${intput_item.name}` : `0 input items`;
-    let fuel_name = fuel_item ? `${fuel_item.count} ${fuel_item.name}` : `0 fuel items`;
-    log(bot, `Cleared furnace, received ${smelted_name}, ${input_name}, and ${fuel_name}.`);
-    return true;
-
+    let furnace = null;
+    try {
+        furnace = await bot.openFurnace(furnaceBlock);
+        const smeltedItem = furnace.outputItem() ? await furnace.takeOutput() : null;
+        const inputItem = furnace.inputItem() ? await furnace.takeInput() : null;
+        const fuelItem = furnace.fuelItem() ? await furnace.takeFuel() : null;
+        const smeltedName = smeltedItem ? `${smeltedItem.count} ${smeltedItem.name}` : '0 smelted items';
+        const inputName = inputItem ? `${inputItem.count} ${inputItem.name}` : '0 input items';
+        const fuelName = fuelItem ? `${fuelItem.count} ${fuelItem.name}` : '0 fuel items';
+        log(bot, `Cleared furnace, received ${smeltedName}, ${inputName}, and ${fuelName}.`);
+        return true;
+    } catch (error) {
+        log(bot, `Could not clear furnace: ${error.message}.`);
+        return false;
+    } finally {
+        if (furnace) {
+            try { await bot.closeWindow(furnace); }
+            catch (error) { log(bot, `Could not close the furnace window: ${error.message}.`); }
+        }
+    }
 }
 
-
-export async function attackNearest(bot, mobType, kill=true) {
+export async function attackNearest(bot, mobType, kill=true) {export async function attackNearest(bot, mobType, kill=true) {
     /**
      * Attack mob of the given type.
      * @param {MinecraftBot} bot, reference to the minecraft bot.
@@ -1361,8 +1445,7 @@ export async function goToNearestBlock(bot, blockType,  min_distance=2, range=64
         return false;
     }
     log(bot, `Found ${blockType} at ${block.position}. Navigating...`);
-    await goToPosition(bot, block.position.x, block.position.y, block.position.z, min_distance);
-    return true;
+    return await goToPosition(bot, block.position.x, block.position.y, block.position.z, min_distance);
 }
 
 export async function goToNearestEntity(bot, entityType, min_distance=2, range=64) {
@@ -1381,8 +1464,7 @@ export async function goToNearestEntity(bot, entityType, min_distance=2, range=6
     }
     let distance = bot.entity.position.distanceTo(entity.position);
     log(bot, `Found ${entityType} ${distance} blocks away.`);
-    await goToPosition(bot, entity.position.x, entity.position.y, entity.position.z, min_distance);
-    return true;
+    return await goToPosition(bot, entity.position.x, entity.position.y, entity.position.z, min_distance);
 }
 
 
@@ -1472,12 +1554,13 @@ export async function goToGoal(bot, goal) {
     nonDestructiveMovements.canDig = true;
     nonDestructiveMovements.canPlaceOn = false; // don't place blocks when navigating
     nonDestructiveMovements.placeCost = 100; // discourage placing
-    nonDestructiveMovements.digCost = 1; // digging is cheap
+    nonDestructiveMovements.digCost = 8; // prefer safe detours over breaking terrain
 
     const pathfind_timeout = 3000; // 3 second pathfinding timeout
 
     // STEP 1: Try non-destructive pathfinding first (priority)
     const ndResult = await bot.pathfinder.getPathTo(nonDestructiveMovements, goal, pathfind_timeout);
+    if (ndResult.status === 'success' && ndResult.path.length === 0) return true;
     if (ndResult.status === 'success' && ndResult.path.length > 0) {
         log(bot, `Found non-destructive path (${ndResult.path.length} nodes).`);
         bot.pathfinder.setMovements(nonDestructiveMovements);
@@ -1507,6 +1590,7 @@ export async function goToGoal(bot, goal) {
     destructiveMovements.canPlaceOn = false;
     destructiveMovements.allow1by1towers = false;
     const dResult = await bot.pathfinder.getPathTo(destructiveMovements, goal, pathfind_timeout);
+    if (dResult.status === 'success' && dResult.path.length === 0) return true;
     if (dResult.status === 'success' && dResult.path.length > 0) {
         log(bot, `Found destructive path (${dResult.path.length} nodes).`);
         bot.pathfinder.setMovements(destructiveMovements);
@@ -1547,41 +1631,36 @@ async function directWalkToGoal(bot, goal) {
      * Walk directly toward a goal without pathfinder interference.
      * Uses bot.lookAt + controlState forward/jump.
      */
-    // Stop pathfinder and clear all its control states
-    bot.pathfinder.stop();
-    // Save and remove ALL physicsTick listeners to prevent pathfinder's monitorMovement from fighting us
-    const savedListeners = bot.listeners('physicsTick');
-    for (const l of savedListeners) bot.removeListener('physicsTick', l);
-    await new Promise(r => setTimeout(r, 300));
-    bot.controlState.forward = false;
-    bot.controlState.jump = false;
-    bot.controlState.left = false;
-    bot.controlState.right = false;
-    bot.controlState.back = false;
-    bot.controlState.sprint = false;
-    bot.controlState.sneak = false;
-    await new Promise(r => setTimeout(r, 200));
-
     let tx = goal.x, ty = goal.y, tz = goal.z;
     if (tx === undefined && goal.goal) { tx = goal.goal.x; ty = goal.goal.y; tz = goal.goal.z; }
-    if (tx === undefined) { log(bot, 'directWalk: no target.'); return false; }
+    if (tx === undefined || ty === undefined || tz === undefined) {
+        log(bot, 'directWalk: no valid target.');
+        return false;
+    }
 
     const tolerance = goal.range || 3;
     const maxTimeMs = 120000; // 2 minutes max
     const startTime = Date.now();
     let stuckCount = 0;
     let lastPos = bot.entity.position.clone();
-
-    // The direct-walk fallback must not tunnel through player builds, storage, farms,
-    // or terrain blocks. Only clear lightweight vegetation and snow; route around
-    // everything else rather than guessing whether a block is player-placed.
-    const safeToDig = new Set([
-        'short_grass', 'tall_grass', 'fern', 'large_fern', 'dead_bush',
-        'snow', 'snow_layer'
-    ]);
+    const savedListeners = bot.listeners('physicsTick');
 
     try {
-    while (Date.now() - startTime < maxTimeMs) {
+        // Stop pathfinder and remove its movement listener while manually steering.
+        bot.pathfinder.stop();
+        for (const listener of savedListeners) bot.removeListener('physicsTick', listener);
+        await new Promise(resolve => setTimeout(resolve, 300));
+        bot.clearControlStates?.();
+        await new Promise(resolve => setTimeout(resolve, 200));
+
+        // The direct-walk fallback must not tunnel through player builds, storage, farms,
+        // or terrain blocks. Only clear lightweight vegetation and snow.
+        const safeToDig = new Set([
+            'short_grass', 'tall_grass', 'fern', 'large_fern', 'dead_bush',
+            'snow', 'snow_layer'
+        ]);
+
+        while (Date.now() - startTime < maxTimeMs) {
         if (bot.interrupt_code) {
             bot.clearControlStates?.();
             log(bot, 'directWalk: interrupted; stopping movement.');
