@@ -1112,31 +1112,52 @@ export async function discard(bot, itemName, num=-1) {
 
 export async function putInChest(bot, itemName, num=-1) {
     /**
-     * Put the given item in the nearest chest.
-     * @param {MinecraftBot} bot, reference to the minecraft bot.
-     * @param {string} itemName, the item or block name to put in the chest.
-     * @param {number} num, the number of items to put in the chest. Defaults to -1, which puts all items.
-     * @returns {Promise<boolean>} true if the item was put in the chest, false otherwise.
-     * @example
-     * await skills.putInChest(bot, "oak_log");
-     **/
-    let chest = world.getNearestBlock(bot, 'chest', 32);
-    if (!chest) {
-        log(bot, `Could not find a chest nearby.`);
+     * Put the requested quantity of an item into the nearest chest.
+     * @param {MinecraftBot} bot
+     * @param {string} itemName
+     * @param {number} num
+     * @returns {Promise<boolean>}
+     */
+    if (num !== -1 && (!Number.isFinite(num) || num < 1)) {
+        log(bot, `Invalid chest deposit quantity: ${num}.`);
         return false;
     }
-    let item = bot.inventory.findInventoryItem(itemName);
+    const chest = world.getNearestBlock(bot, 'chest', 32);
+    if (!chest) {
+        log(bot, 'Could not find a chest nearby.');
+        return false;
+    }
+
+    const item = bot.inventory.findInventoryItem(itemName);
     if (!item) {
         log(bot, `You do not have any ${itemName} to put in the chest.`);
         return false;
     }
-    let to_put = num === -1 ? item.count : Math.min(num, item.count);
-    await goToPosition(bot, chest.position.x, chest.position.y, chest.position.z, 2);
-    const chestContainer = await bot.openContainer(chest);
-    await chestContainer.deposit(item.type, null, to_put);
-    await chestContainer.close();
-    log(bot, `Successfully put ${to_put} ${itemName} in the chest.`);
-    return true;
+
+    const reached = await goToPosition(bot, chest.position.x, chest.position.y, chest.position.z, 2);
+    if (!reached || bot.entity.position.distanceTo(chest.position) > 5) {
+        log(bot, 'Could not reach the chest.');
+        return false;
+    }
+
+    const toPut = num === -1 ? item.count : Math.min(Math.floor(num), item.count);
+    if (toPut < 1) return false;
+
+    let container = null;
+    try {
+        container = await bot.openContainer(chest);
+        await container.deposit(item.type, null, toPut);
+        log(bot, `Successfully put ${toPut} ${itemName} in the chest.`);
+        return true;
+    } catch (error) {
+        log(bot, `Could not deposit ${itemName} in the chest: ${error.message}.`);
+        return false;
+    } finally {
+        if (container) {
+            try { await container.close(); }
+            catch (error) { log(bot, `Could not close the chest window: ${error.message}.`); }
+        }
+    }
 }
 
 export async function takeFromChest(bot, itemName, num=-1) {
@@ -1262,74 +1283,72 @@ export async function consume(bot, itemName="") {
 
 export async function giveToPlayer(bot, itemType, username, num=1) {
     /**
-     * Give one of the specified item to the specified player
-     * @param {MinecraftBot} bot, reference to the minecraft bot.
-     * @param {string} itemType, the name of the item to give.
-     * @param {string} username, the username of the player to give the item to.
-     * @param {number} num, the number of items to give. Defaults to 1.
-     * @returns {Promise<boolean>} true if the item was given, false otherwise.
-     * @example
-     * await skills.giveToPlayer(bot, "oak_log", "player1");
-     **/
+     * Give items to another player and confirm that they collect the dropped item.
+     * @param {MinecraftBot} bot
+     * @param {string} itemType
+     * @param {string} username
+     * @param {number} num
+     * @returns {Promise<boolean>}
+     */
     if (bot.username === username) {
-        log(bot, `You cannot give items to yourself.`);
+        log(bot, 'You cannot give items to yourself.');
         return false;
     }
-    let player = bot.players[username].entity
+    const playerEntry = bot.players?.[username];
+    let player = playerEntry?.entity;
     if (!player) {
         log(bot, `Could not find ${username}.`);
         return false;
     }
-    await goToPlayer(bot, username, 3);
-    // if we are 2 below the player
-    log(bot, bot.entity.position.y, player.position.y);
+
+    if (!await goToPlayer(bot, username, 3)) return false;
+    player = bot.players?.[username]?.entity || player;
+
     if (bot.entity.position.y < player.position.y - 1) {
-        await goToPlayer(bot, username, 1);
+        if (!await goToPlayer(bot, username, 1)) return false;
+        player = bot.players?.[username]?.entity || player;
     }
-    // if we are too close, make some distance
+
     if (bot.entity.position.distanceTo(player.position) < 2) {
-        let too_close = true;
-        let start_moving_away = Date.now();
         await moveAwayFromEntity(bot, player, 2);
-        while (too_close && !bot.interrupt_code) {
-            await new Promise(resolve => setTimeout(resolve, 500));
-            too_close = bot.entity.position.distanceTo(player.position) < 5;
-            if (too_close) {
-                await moveAwayFromEntity(bot, player, 5);
-            }
-            if (Date.now() - start_moving_away > 3000) {
-                break;
-            }
+        const deadline = Date.now() + 3000;
+        while (Date.now() < deadline && !bot.interrupt_code &&
+            bot.entity.position.distanceTo(player.position) < 2) {
+            await new Promise(resolve => setTimeout(resolve, 150));
         }
-        if (too_close) {
-            log(bot, `Failed to give ${itemType} to ${username}, too close.`);
+        if (bot.entity.position.distanceTo(player.position) < 2) {
+            log(bot, `Failed to give ${itemType} to ${username}: could not create enough space.`);
             return false;
         }
     }
 
     await bot.lookAt(player.position);
-    if (await discard(bot, itemType, num)) {
-        let given = false;
-        bot.once('playerCollect', (collector, collected) => {
-            console.log(collected.name);
-            if (collector.username === username) {
-                log(bot, `${username} received ${itemType}.`);
-                given = true;
-            }
-        });
-        let start = Date.now();
-        while (!given && !bot.interrupt_code) {
-            await new Promise(resolve => setTimeout(resolve, 500));
-            if (given) {
-                return true;
-            }
-            if (Date.now() - start > 3000) {
-                break;
-            }
+    let given = false;
+    const onPlayerCollect = (collector, collected) => {
+        if (collector?.username === username && collected?.name === itemType) {
+            given = true;
         }
+    };
+
+    // Register before dropping the item: players can collect it immediately.
+    bot.on('playerCollect', onPlayerCollect);
+    try {
+        const discarded = await discard(bot, itemType, num);
+        if (!discarded) return false;
+
+        const deadline = Date.now() + 5000;
+        while (!given && !bot.interrupt_code && Date.now() < deadline) {
+            await new Promise(resolve => setTimeout(resolve, 100));
+        }
+        if (given) {
+            log(bot, `${username} received ${itemType}.`);
+            return true;
+        }
+        log(bot, `Failed to give ${itemType} to ${username}: the player did not collect it.`);
+        return false;
+    } finally {
+        bot.removeListener('playerCollect', onPlayerCollect);
     }
-    log(bot, `Failed to give ${itemType} to ${username}, it was never received.`);
-    return false;
 }
 
 export async function goToPlayer(bot, username, distance=3) {
@@ -1924,48 +1943,39 @@ async function directWalkToGoal(bot, goal) {
 export async function moveAway(bot, distance) {
     /**
      * Move in a random direction using direct movement (no pathfinder).
-     * Faces the movement direction so the bot actually walks somewhere.
-     * @param {MinecraftBot} bot, reference to the minecraft bot.
-     * @param {number} distance, approximate distance to move.
+     * @param {MinecraftBot} bot
+     * @param {number} distance
      * @returns {Promise<boolean>} true if the bot moved.
-     **/
-    const pos = bot.entity.position;
-    // Pick a random direction and face it
+     */
+    const start = bot.entity.position.clone();
     const angle = Math.random() * Math.PI * 2;
-    const yaw = angle;
-    await bot.look(yaw, 0, true);
+    try {
+        await bot.look(angle, 0, true);
+        const moveTimeMs = Math.min(Math.max(Number(distance) || 0, 0) * 120, 5000);
+        const stepMs = 150;
+        let elapsed = 0;
+        bot.controlState.forward = true;
 
-    const moveTimeMs = Math.min(distance * 120, 5000); // cap at 5 seconds
-    const stepMs = 150;
-    let elapsed = 0;
+        while (elapsed < moveTimeMs && !bot.interrupt_code) {
+            await new Promise(resolve => setTimeout(resolve, stepMs));
+            elapsed += stepMs;
+            const current = bot.entity.position;
+            const ahead = bot.blockAt(new Vec3(
+                current.x + Math.sin(angle) * 1.5,
+                Math.floor(current.y) + 1,
+                current.z + Math.cos(angle) * 1.5
+            ));
+            bot.controlState.jump = Boolean(ahead && ahead.name !== 'air' && ahead.name !== 'water');
+        }
 
-    bot.controlState.forward = true;
-    while (elapsed < moveTimeMs) {
-        await new Promise(r => setTimeout(r, stepMs));
-        elapsed += stepMs;
-        if (bot.interrupt_code) {
-            bot.controlState.forward = false;
-            return false;
-        }
-        // If blocked, jump
-        const cur = bot.entity.position;
-        const ahead = bot.blockAt(new Vec3(
-            cur.x + Math.sin(yaw + Math.PI) * -1.5,
-            Math.floor(cur.y) + 1,
-            cur.z + Math.cos(yaw + Math.PI) * -1.5
-        ));
-        if (ahead && ahead.name !== 'air' && ahead.name !== 'water') {
-            bot.controlState.jump = true;
-        } else {
-            bot.controlState.jump = false;
-        }
+        const moved = bot.entity.position.distanceTo(start) > 0.2;
+        log(bot, moved
+            ? `Moved away from ${start.floored()} to ${bot.entity.position.floored()}.`
+            : 'Could not move away from the current position.');
+        return moved;
+    } finally {
+        bot.clearControlStates?.();
     }
-    bot.controlState.forward = false;
-    bot.controlState.jump = false;
-
-    const new_pos = bot.entity.position;
-    log(bot, `Moved away from ${pos.floored()} to ${new_pos.floored()}.`);
-    return true;
 }
 
 export async function moveAwayFromEntity(bot, entity, distance=16) {
@@ -1976,40 +1986,51 @@ export async function moveAwayFromEntity(bot, entity, distance=16) {
      * @param {number} distance, the distance to move away.
      * @returns {Promise<boolean>} true if the bot moved away, false otherwise.
      **/
-    let goal = new pf.goals.GoalFollow(entity, distance);
-    let inverted_goal = new pf.goals.GoalInvert(goal);
-    try { await goToGoal(bot, inverted_goal); } catch(e) {}
-    return true;
+    if (!entity?.position) return false;
+    const goal = new pf.goals.GoalFollow(entity, distance);
+    const invertedGoal = new pf.goals.GoalInvert(goal);
+    try {
+        return await goToGoal(bot, invertedGoal);
+    } catch (error) {
+        log(bot, `Could not move away from ${entity.name || 'the entity'}: ${error.message}.`);
+        return false;
+    }
 }
 
 export async function avoidEnemies(bot, distance=16) {
     /**
-     * Move a given distance away from all nearby enemy mobs.
-     * @param {MinecraftBot} bot, reference to the minecraft bot.
-     * @param {number} distance, the distance to move away.
-     * @returns {Promise<boolean>} true if the bot moved away, false otherwise.
-     * @example
-     * await skills.avoidEnemies(bot, 8);
-     **/
-    bot.modes.pause('self_preservation'); // prevents damage-on-low-health from interrupting the bot
-    let enemy = world.getNearestEntityWhere(bot, entity => mc.isHostile(entity), distance);
-    while (enemy) {
-        const follow = new pf.goals.GoalFollow(enemy, distance+1); // move a little further away
-        const inverted_goal = new pf.goals.GoalInvert(follow);
-        bot.pathfinder.setMovements(new pf.Movements(bot));
-        bot.pathfinder.setGoal(inverted_goal, true);
-        await new Promise(resolve => setTimeout(resolve, 500));
-        enemy = world.getNearestEntityWhere(bot, entity => mc.isHostile(entity), distance);
-        if (bot.interrupt_code) {
-            break;
+     * Move away from nearby hostile mobs.
+     * @param {MinecraftBot} bot
+     * @param {number} distance
+     * @returns {Promise<boolean>}
+     */
+    const wasPaused = bot.modes.isPaused?.('self_preservation') || false;
+    if (!wasPaused) bot.modes.pause('self_preservation');
+    let moved = false;
+
+    try {
+        let enemy = world.getNearestEntityWhere(bot, entity => mc.isHostile(entity), distance);
+        while (enemy && !bot.interrupt_code) {
+            const before = bot.entity.position.clone();
+            const follow = new pf.goals.GoalFollow(enemy, distance + 1);
+            const invertedGoal = new pf.goals.GoalInvert(follow);
+            bot.pathfinder.setMovements(new pf.Movements(bot));
+            const reached = await goToGoal(bot, invertedGoal);
+            if (!reached) break;
+            moved ||= bot.entity.position.distanceTo(before) > 0.5;
+
+            enemy = world.getNearestEntityWhere(bot, entity => mc.isHostile(entity), distance);
+            if (enemy && bot.entity.position.distanceTo(enemy.position) < 3) {
+                await attackEntity(bot, enemy, false);
+            }
         }
-        if (enemy && bot.entity.position.distanceTo(enemy.position) < 3) {
-            await attackEntity(bot, enemy, false);
-        }
+        return !bot.interrupt_code && (!enemy || moved);
+    } finally {
+        bot.pathfinder.stop();
+        bot.pathfinder.setGoal(null);
+        bot.clearControlStates?.();
+        if (!wasPaused) bot.modes.unpause('self_preservation');
     }
-    bot.pathfinder.stop();
-    log(bot, `Moved ${distance} away from enemies.`);
-    return true;
 }
 
 export async function stay(bot, seconds=30) {
