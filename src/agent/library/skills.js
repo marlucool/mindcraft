@@ -427,127 +427,122 @@ export async function attackNearest(bot, mobType, kill=true) {
 
 export async function attackEntity(bot, entity, kill=true) {
     /**
-     * Attack mob of the given type.
-     * @param {MinecraftBot} bot, reference to the minecraft bot.
-     * @param {Entity} entity, the entity to attack.
-     * @returns {Promise<boolean>} true if the entity was attacked, false if interrupted
-     * @example
-     * await skills.attackEntity(bot, entity);
-     **/
-
-    let pos = entity.position;
+     * Attack a nearby entity.
+     * @param {MinecraftBot} bot
+     * @param {Entity} entity
+     * @returns {Promise<boolean>}
+     */
+    if (!entity?.position || entity.isValid === false) return false;
+    const targetId = String(entity.id);
     await equipHighestAttack(bot);
 
-    // Equip shield in offhand if available and not a creeper (creepers need bow distance)
-    let hasShield = bot.inventory.items().some(item => item.name.includes('shield'));
-    if (hasShield && entity.name !== 'creeper') {
-        let shield = bot.inventory.items().find(item => item.name.includes('shield'));
-        if (shield)
-            await bot.equip(shield, 'off-hand');
-    }
+    const shield = bot.inventory.items().find(item => item.name.includes('shield'));
+    if (shield && entity.name !== 'creeper') await bot.equip(shield, 'off-hand');
 
     if (!kill) {
-        if (bot.entity.position.distanceTo(pos) > 5) {
-            console.log('moving to mob...')
-            await goToPosition(bot, pos.x, pos.y, pos.z);
+        if (bot.entity.position.distanceTo(entity.position) > 5) {
+            const reached = await goToPosition(bot, entity.position.x, entity.position.y, entity.position.z, 3);
+            if (!reached) return false;
         }
-        console.log('attacking mob...')
+        if (entity.isValid === false || !bot.entities?.[targetId]) return false;
         await bot.attack(entity);
+        return true;
     }
-    else {
+
+    if (!bot.pvp?.attack) {
+        log(bot, 'Combat plugin is unavailable.');
+        return false;
+    }
+
+    const deadline = Date.now() + 120000;
+    try {
         bot.pvp.attack(entity);
-        while (world.getNearbyEntities(bot, 24).includes(entity)) {
-            await new Promise(resolve => setTimeout(resolve, 1000));
-            if (bot.interrupt_code) {
-                bot.pvp.stop();
-                return false;
-            }
+        while (bot.entities?.[targetId] === entity && entity.isValid !== false &&
+            !bot.interrupt_code && Date.now() < deadline) {
+            await new Promise(resolve => setTimeout(resolve, 500));
         }
-        log(bot, `Successfully killed ${entity.name}.`);
+        if (bot.interrupt_code) return false;
+        if (Date.now() >= deadline && bot.entities?.[targetId] === entity) {
+            log(bot, `Stopped attacking ${entity.name}: combat did not finish before the timeout.`);
+            return false;
+        }
+
+        log(bot, `${entity.name} is no longer present nearby.`);
         await pickupNearbyItems(bot);
         return true;
+    } finally {
+        bot.pvp.stop();
     }
 }
 
 export async function defendSelf(bot, range=9) {
     /**
-     * Defend yourself from all nearby hostile mobs until there are no more.
-     * @param {MinecraftBot} bot, reference to the minecraft bot.
-     * @param {number} range, the range to look for mobs. Defaults to 8.
-     * @returns {Promise<boolean>} true if the bot found any enemies and has killed them, false if no entities were found.
-     * @example
-     * await skills.defendSelf(bot);
-     * **/
-    bot.modes.pause('self_defense');
-    bot.modes.pause('cowardice');
-    let attacked = false;
-    let enemy = world.getNearestEntityWhere(bot, entity => mc.isHostile(entity), range);
-    while (enemy) {
-        // Creeper special handling: use bow at distance, never melee
-        const isCreeper = enemy.name === 'creeper';
-        const hasBow = bot.inventory.items().some(item => item.name.includes('bow'));
-        const hasArrows = bot.inventory.items().some(item => item.name.includes('arrow'));
-        
-        if (isCreeper && hasBow && hasArrows) {
-            // Equip bow and keep distance > 16 blocks
-            await equipHighestAttack(bot); // will pick bow
-            let dist = bot.entity.position.distanceTo(enemy.position);
-            if (dist < 16) {
-                // Back away to safe distance
-                try {
-                    bot.pathfinder.setMovements(new pf.Movements(bot));
-                    let inverted_goal = new pf.goals.GoalInvert(new pf.goals.GoalFollow(enemy, 16));
-                    await goToGoal(bot, inverted_goal);
-                } catch (err) {/* ignore */}
-            }
-            // Shoot from distance
-            bot.pvp.attack(enemy);
-            attacked = true;
-            await new Promise(resolve => setTimeout(resolve, 1000));
-        } else {
-            // Normal melee defense for non-creepers
-            await equipHighestAttack(bot);
-            
-            // Equip shield in offhand for non-creepers
-            let hasShield = bot.inventory.items().some(item => item.name.includes('shield'));
-            if (hasShield && !isCreeper) {
-                let shield = bot.inventory.items().find(item => item.name.includes('shield'));
-                if (shield)
-                    await bot.equip(shield, 'off-hand');
-            }
-            
-            if (bot.entity.position.distanceTo(enemy.position) >= 4 && enemy.name !== 'creeper' && enemy.name !== 'phantom') {
-                try {
-                    bot.pathfinder.setMovements(new pf.Movements(bot));
-                    await goToGoal(bot, new pf.goals.GoalFollow(enemy, 3.5));
-                } catch (err) {/* might error if entity dies, ignore */}
-            }
-            if (bot.entity.position.distanceTo(enemy.position) <= 2) {
-                try {
-                    bot.pathfinder.setMovements(new pf.Movements(bot));
-                    let inverted_goal = new pf.goals.GoalInvert(new pf.goals.GoalFollow(enemy, 2));
-                    await goToGoal(bot, inverted_goal);
-                } catch (err) {/* might error if entity dies, ignore */}
-            }
-            bot.pvp.attack(enemy);
-            attacked = true;
-            await new Promise(resolve => setTimeout(resolve, 500));
-        }
-        enemy = world.getNearestEntityWhere(bot, entity => mc.isHostile(entity), range);
-        if (bot.interrupt_code) {
-            bot.pvp.stop();
-            return false;
+     * Defend yourself from nearby hostile mobs until no target remains.
+     * @param {MinecraftBot} bot
+     * @param {number} range
+     * @returns {Promise<boolean>}
+     */
+    const temporarilyPaused = [];
+    for (const mode of ['self_defense', 'cowardice']) {
+        if (!bot.modes.isPaused?.(mode)) {
+            bot.modes.pause(mode);
+            temporarilyPaused.push(mode);
         }
     }
-    bot.pvp.stop();
-    if (attacked)
-        log(bot, `Successfully defended self.`);
-    else
-        log(bot, `No enemies nearby to defend self from.`);
-    return attacked;
+
+    let attacked = false;
+    try {
+        let enemy = world.getNearestEntityWhere(bot, entity => mc.isHostile(entity), range);
+        while (enemy && !bot.interrupt_code) {
+            const isCreeper = enemy.name === 'creeper';
+            const hasBow = bot.inventory.items().some(item => item.name.includes('bow'));
+            const hasArrows = bot.inventory.items().some(item => item.name.includes('arrow'));
+
+            if (isCreeper && hasBow && hasArrows) {
+                await equipHighestAttack(bot);
+                const distance = bot.entity.position.distanceTo(enemy.position);
+                if (distance < 16) {
+                    const reached = await goToGoal(bot,
+                        new pf.goals.GoalInvert(new pf.goals.GoalFollow(enemy, 16)));
+                    if (!reached && bot.entity.position.distanceTo(enemy.position) < 8) {
+                        log(bot, 'Could not maintain safe distance from the creeper.');
+                        return false;
+                    }
+                }
+                bot.pvp.attack(enemy);
+                attacked = true;
+                await new Promise(resolve => setTimeout(resolve, 1000));
+            } else {
+                await equipHighestAttack(bot);
+                const shield = bot.inventory.items().find(item => item.name.includes('shield'));
+                if (shield) await bot.equip(shield, 'off-hand');
+
+                if (bot.entity.position.distanceTo(enemy.position) >= 4 &&
+                    enemy.name !== 'creeper' && enemy.name !== 'phantom') {
+                    await goToGoal(bot, new pf.goals.GoalFollow(enemy, 3.5));
+                }
+                if (bot.entity.position.distanceTo(enemy.position) <= 2) {
+                    await goToGoal(bot,
+                        new pf.goals.GoalInvert(new pf.goals.GoalFollow(enemy, 2)));
+                }
+                bot.pvp.attack(enemy);
+                attacked = true;
+                await new Promise(resolve => setTimeout(resolve, 500));
+            }
+
+            enemy = world.getNearestEntityWhere(bot, entity => mc.isHostile(entity), range);
+        }
+
+        if (bot.interrupt_code) return false;
+        if (attacked) log(bot, 'Successfully defended yourself.');
+        else log(bot, 'No enemies nearby to defend yourself from.');
+        return attacked;
+    } finally {
+        bot.pvp.stop();
+        bot.clearControlStates?.();
+        for (const mode of temporarilyPaused) bot.modes.unpause(mode);
+    }
 }
-
-
 
 export async function collectBlock(bot, blockType, num=1, exclude=null) {
     /**
@@ -2141,134 +2136,193 @@ export async function useDoor(bot, door_pos=null) {
 export async function goToBed(bot) {
     /**
      * Sleep in the nearest bed.
-     * @param {MinecraftBot} bot, reference to the minecraft bot.
-     * @returns {Promise<boolean>} true if the bed was found, false otherwise.
-     * @example
-     * await skills.goToBed(bot);
-     **/
+     * @param {MinecraftBot} bot
+     * @returns {Promise<boolean>}
+     */
     const beds = bot.findBlocks({
-        matching: (block) => {
-            return block.name.includes('bed');
-        },
+        matching: block => block?.name?.includes('bed'),
         maxDistance: 32,
         count: 1
     });
-    if (beds.length === 0) {
-        log(bot, `Could not find a bed to sleep in.`);
+    if (!beds?.length) {
+        log(bot, 'Could not find a bed to sleep in.');
         return false;
     }
-    let loc = beds[0];
-    await goToPosition(bot, loc.x, loc.y, loc.z);
-    const bed = bot.blockAt(loc);
-    await bot.sleep(bed);
-    log(bot, `You are in bed.`);
-    bot.modes.pause('unstuck');
-    while (bot.isSleeping) {
-        await new Promise(resolve => setTimeout(resolve, 500));
+
+    const position = beds[0];
+    const reached = await goToPosition(bot, position.x, position.y, position.z, 2);
+    if (!reached || bot.entity.position.distanceTo(position) > 5) {
+        log(bot, 'Could not reach the bed.');
+        return false;
     }
-    log(bot, `You have woken up.`);
-    return true;
+
+    const bedBlock = bot.blockAt(position);
+    if (!bedBlock?.name?.includes('bed')) {
+        log(bot, 'The bed is no longer present at the target position.');
+        return false;
+    }
+
+    const pausedByUs = !bot.modes.isPaused?.('unstuck');
+    if (pausedByUs) bot.modes.pause('unstuck');
+    try {
+        await bot.sleep(bedBlock);
+        log(bot, 'You are in bed.');
+        while (bot.isSleeping && !bot.interrupt_code) {
+            await new Promise(resolve => setTimeout(resolve, 500));
+        }
+        if (bot.interrupt_code && bot.isSleeping) await bot.wake();
+        log(bot, 'You have woken up.');
+        return !bot.interrupt_code;
+    } catch (error) {
+        log(bot, `Could not sleep in the bed: ${error.message}.`);
+        return false;
+    } finally {
+        if (pausedByUs) bot.modes.unpause('unstuck');
+    }
 }
 
 export async function tillAndSow(bot, x, y, z, seedType=null) {
     /**
-     * Till the ground at the given position and plant the given seed type.
-     * @param {MinecraftBot} bot, reference to the minecraft bot.
-     * @param {number} x, the x coordinate to till.
-     * @param {number} y, the y coordinate to till.
-     * @param {number} z, the z coordinate to till.
-     * @param {string} plantType, the type of plant to plant. Defaults to none, which will only till the ground.
-     * @returns {Promise<boolean>} true if the ground was tilled, false otherwise.
-     * @example
-     * let position = world.getPosition(bot);
-     * await skills.tillAndSow(bot, position.x, position.y - 1, position.x, "wheat");
-     **/
-    let pos = new Vec3(Math.floor(x), Math.floor(y), Math.floor(z));
-    let block = bot.blockAt(pos);
-    log(bot, `Planting ${seedType} at x:${x.toFixed(1)}, y:${y.toFixed(1)}, z:${z.toFixed(1)}.`);
+     * Till the ground at a position and optionally plant seeds.
+     * @param {MinecraftBot} bot
+     * @param {number} x
+     * @param {number} y
+     * @param {number} z
+     * @param {string|null} seedType
+     * @returns {Promise<boolean>}
+     */
+    const position = new Vec3(x, y, z);
+    let block = bot.blockAt(position);
+    if (!block) {
+        log(bot, 'Cannot till this position because its world data is not loaded.');
+        return false;
+    }
 
     if (bot.modes.isOn('cheat')) {
-        let to_remove = ['_seed', '_seeds'];
-        for (let remove of to_remove) {
-            if (seedType.endsWith(remove)) {
-                seedType = seedType.replace(remove, '');
-            }
+        let farmlandPlaced = block.name === 'farmland';
+        if (!farmlandPlaced) farmlandPlaced = await placeBlock(bot, 'farmland', x, y, z);
+        if (!farmlandPlaced) return false;
+        if (seedType) {
+            if (seedType.endsWith('seed') && !seedType.endsWith('seeds')) seedType += 's';
+            if (!await placeBlock(bot, seedType, x, y + 1, z)) return false;
         }
-        placeBlock(bot, 'farmland', x, y, z);
-        placeBlock(bot, seedType, x, y+1, z);
         return true;
     }
 
-    if (block.name !== 'grass_block' && block.name !== 'dirt' && block.name !== 'farmland') {
-        log(bot, `Cannot till ${block.name}, must be grass_block or dirt.`);
+    if (!['grass_block', 'dirt', 'farmland'].includes(block.name)) {
+        log(bot, `Cannot till ${block.name}; the target must be grass_block, dirt or farmland.`);
         return false;
     }
-    let above = bot.blockAt(new Vec3(x, y+1, z));
-    if (above.name !== 'air') {
+
+    let above = bot.blockAt(position.offset(0, 1, 0));
+    if (!above) {
+        log(bot, 'Cannot till this position because the block above is not loaded.');
+        return false;
+    }
+    if (above.name !== 'air' && above.name !== 'cave_air' && above.name !== 'void_air') {
         if (block.name === 'farmland') {
             log(bot, `Land is already farmed with ${above.name}.`);
             return true;
         }
-        let broken = await breakBlockAt(bot, x, y+1, z);
-        if (!broken) {
-            log(bot, `Cannot cannot break above block to till.`);
+        if (!await breakBlockAt(bot, x, y + 1, z)) {
+            log(bot, 'Cannot break the block above the farmland.');
             return false;
         }
     }
-    // if distance is too far, move to the block
+
     if (bot.entity.position.distanceTo(block.position) > 4.5) {
-        let pos = block.position;
-        bot.pathfinder.setMovements(new pf.Movements(bot));
-        await goToGoal(bot, new pf.goals.GoalNear(pos.x, pos.y, pos.z, 4));
+        const reached = await goToGoal(bot, new pf.goals.GoalNear(x, y, z, 4));
+        if (!reached || bot.entity.position.distanceTo(block.position) > 5.5) {
+            log(bot, 'Could not reach the farmland position.');
+            return false;
+        }
     }
+
+    block = bot.blockAt(position);
+    if (!block) return false;
     if (block.name !== 'farmland') {
-        let hoe = bot.inventory.items().find(item => item.name.includes('hoe'));
-        let to_equip = hoe?.name || 'diamond_hoe';
-        if (!await equip(bot, to_equip)) {
-            log(bot, `Cannot till, no hoes.`);
+        const hoe = bot.inventory.items().find(item => item.name.includes('hoe'));
+        const toEquip = hoe?.name || 'diamond_hoe';
+        if (!await equip(bot, toEquip)) {
+            log(bot, 'Cannot till; no hoe is available.');
             return false;
         }
         await bot.activateBlock(block);
+        const tillDeadline = Date.now() + 1500;
+        let tilled = false;
+        while (Date.now() < tillDeadline) {
+            const observed = bot.blockAt(position);
+            if (observed?.name === 'farmland') {
+                tilled = true;
+                break;
+            }
+            await new Promise(resolve => setTimeout(resolve, 100));
+        }
+        if (!tilled) {
+            log(bot, 'The server did not confirm that the land was tilled.');
+            return false;
+        }
         log(bot, `Tilled block x:${x.toFixed(1)}, y:${y.toFixed(1)}, z:${z.toFixed(1)}.`);
     }
-    
+
     if (seedType) {
-        if (seedType.endsWith('seed') && !seedType.endsWith('seeds'))
-            seedType += 's'; // fixes common mistake
-        let equipped_seeds = await equip(bot, seedType);
-        if (!equipped_seeds) {
+        if (seedType.endsWith('seed') && !seedType.endsWith('seeds')) seedType += 's';
+        if (!await equip(bot, seedType)) {
             log(bot, `No ${seedType} to plant.`);
             return false;
         }
 
-        await bot.activateBlock(block);
-        log(bot, `Planted ${seedType} at x:${x.toFixed(1)}, y:${y.toFixed(1)}, z:${z.toFixed(1)}.`);
+        const farmland = bot.blockAt(position);
+        if (!farmland || farmland.name !== 'farmland') return false;
+        await bot.activateBlock(farmland);
+        const plantDeadline = Date.now() + 1500;
+        while (Date.now() < plantDeadline) {
+            const planted = bot.blockAt(position.offset(0, 1, 0));
+            if (planted && planted.name !== 'air' && planted.name !== 'cave_air') {
+                log(bot, `Planted ${seedType} at x:${x.toFixed(1)}, y:${y.toFixed(1)}, z:${z.toFixed(1)}.`);
+                return true;
+            }
+            await new Promise(resolve => setTimeout(resolve, 100));
+        }
+        log(bot, `The server did not confirm planting ${seedType}.`);
+        return false;
     }
     return true;
 }
 
 export async function activateNearestBlock(bot, type) {
     /**
-     * Activate the nearest block of the given type.
-     * @param {MinecraftBot} bot, reference to the minecraft bot.
-     * @param {string} type, the type of block to activate.
-     * @returns {Promise<boolean>} true if the block was activated, false otherwise.
-     * @example
-     * await skills.activateNearestBlock(bot, "lever");
-     * **/
-    let block = world.getNearestBlock(bot, type, 16);
+     * Activate the nearest block of a given type.
+     * @param {MinecraftBot} bot
+     * @param {string} type
+     * @returns {Promise<boolean>}
+     */
+    const block = world.getNearestBlock(bot, type, 16);
     if (!block) {
         log(bot, `Could not find any ${type} to activate.`);
         return false;
     }
     if (bot.entity.position.distanceTo(block.position) > 4.5) {
-        let pos = block.position;
-        bot.pathfinder.setMovements(new pf.Movements(bot));
-        await goToGoal(bot, new pf.goals.GoalNear(pos.x, pos.y, pos.z, 4));
+        const reached = await goToGoal(bot, new pf.goals.GoalNear(
+            block.position.x, block.position.y, block.position.z, 4));
+        if (!reached || bot.entity.position.distanceTo(block.position) > 5.5) {
+            log(bot, `Could not reach the ${type}.`);
+            return false;
+        }
     }
-    await bot.activateBlock(block);
-    log(bot, `Activated ${type} at x:${block.position.x.toFixed(1)}, y:${block.position.y.toFixed(1)}, z:${block.position.z.toFixed(1)}.`);
-    return true;
+    const currentBlock = bot.blockAt(block.position);
+    if (!currentBlock || currentBlock.type !== block.type) {
+        log(bot, `The ${type} changed before it could be activated.`);
+        return false;
+    }
+    try {
+        await bot.activateBlock(currentBlock);
+        log(bot, `Activated ${type} at x:${block.position.x.toFixed(1)}, y:${block.position.y.toFixed(1)}, z:${block.position.z.toFixed(1)}.`);
+        return true;
+    } catch (error) {
+        log(bot, `Could not activate ${type}: ${error.message}.`);
+        return false;
+    }
 }
 
 /**
