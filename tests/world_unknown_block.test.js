@@ -46,3 +46,14 @@ test('a complete overhead scan still finds the first solid block', () => {
     };
     assert.equal(getFirstBlockAboveHead(bot, null, 32), 'stone (1 blocks up)');
 });
+
+test('an explicit ignore list recognises air, whose block ID is zero', () => {
+    const bot = {
+        entity: { position: new Vec3(0.5, 64, 0.5) },
+        blockAt: position => ({
+            name: position.y < 66 ? 'air' : 'stone',
+            position,
+        }),
+    };
+    assert.equal(getFirstBlockAboveHead(bot, ['air'], 8), 'stone (0 blocks up)');
+});
