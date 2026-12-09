@@ -394,7 +394,7 @@ export async function clearNearestFurnace(bot) {
     }
 }
 
-export async function attackNearest(bot, mobType, kill=true) {export async function attackNearest(bot, mobType, kill=true) {
+export async function attackNearest(bot, mobType, kill=true) {
     /**
      * Attack mob of the given type.
      * @param {MinecraftBot} bot, reference to the minecraft bot.
