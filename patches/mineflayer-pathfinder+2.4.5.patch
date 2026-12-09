@@ -1,62 +1,162 @@
 diff --git a/node_modules/mineflayer-pathfinder/index.js b/node_modules/mineflayer-pathfinder/index.js
-index b38bd30..2ca8205 100644
 --- a/node_modules/mineflayer-pathfinder/index.js
 +++ b/node_modules/mineflayer-pathfinder/index.js
-@@ -14,6 +14,7 @@ const interactableBlocks = require('./lib/interactable.json')
+@@ -13,7 +13,6 @@
+ const interactableBlocks = require('./lib/interactable.json')
  
  function inject (bot) {
-   const waterType = bot.registry.blocksByName.water.id
-+  const lavaType = bot.registry.blocksByName.lava.id
+-  const waterType = bot.registry.blocksByName.water.id
    const ladderId = bot.registry.blocksByName.ladder.id
    const vineId = bot.registry.blocksByName.vine.id
    let stateMovements = new Movements(bot)
-@@ -61,6 +62,10 @@ function inject (bot) {
+@@ -22,6 +21,9 @@
+   let astartTimedout = false
+   let dynamicGoal = false
+   let path = []
++  const failedDigAttempts = new Map()
++  let failedDigTotal = 0
++  let activeDigPosition = null
+   let pathUpdated = false
+   let digging = false
+   let placing = false
+@@ -39,7 +41,7 @@
+   bot.pathfinder.thinkTimeout = 5000 // ms
+   bot.pathfinder.tickTimeout = 40 // ms, amount of thinking per tick (max 50 ms)
+   bot.pathfinder.searchRadius = -1 // in blocks, limits of the search area, -1: don't limit the search
+-  bot.pathfinder.enablePathShortcut = false // disabled by default as it can cause bugs in specific configurations
++  bot.pathfinder.enablePathShortcut = true // physics-validated shortcuts remove needless turns in open terrain
+   bot.pathfinder.LOSWhenPlacingBlocks = true
+ 
+   bot.pathfinder.bestHarvestTool = (block) => {
+@@ -61,6 +63,7 @@
    }
  
    bot.pathfinder.getPathTo = (movements, goal, timeout) => {
-+    // Update lava avoidance based on current bot state
-+    if (movements.updateLavaAvoidance) {
-+      movements.updateLavaAvoidance()
-+    }
++    movements.updateLavaAvoidance?.()
      const generator = bot.pathfinder.getPathFromTo(movements, bot.entity.position, goal, { timeout })
      const { value: { result, astarContext: context } } = generator.next()
      astarContext = context
-@@ -170,6 +175,16 @@ function inject (bot) {
+@@ -124,6 +127,7 @@
+     if (!stopPathing && path.length > 0) bot.emit('path_reset', reason)
+     path = []
+     if (digging) {
++      activeDigPosition = null
+       bot.on('diggingAborted', detectDiggingStopped)
+       bot.on('diggingCompleted', detectDiggingStopped)
+       bot.stopDigging()
+@@ -140,6 +144,9 @@
+   }
+ 
+   bot.pathfinder.setGoal = (goal, dynamic = false) => {
++    failedDigAttempts.clear()
++    failedDigTotal = 0
++    activeDigPosition = null
+     stateGoal = goal
+     dynamicGoal = dynamic
+     bot.emit('goal_updated', goal, dynamic)
+@@ -160,7 +167,13 @@
+   }
+ 
+   bot.pathfinder.stop = () => {
++    // Nothing is running, so there is nothing to stop; the flag would otherwise survive until the
++    // next goal and stop that one instead.
++    if (!stateGoal && path.length === 0) return
+     stopPathing = true
++    // With no path yet, monitorMovement returns before it can consume stopPathing.
++    // Reset now so an in-progress A* search is cancelled and goto() receives path_stop.
++    if (path.length === 0) resetPath('stopped')
+   }
+ 
+   bot.on('physicsTick', monitorMovement)
+@@ -168,9 +181,18 @@
+   function postProcessPath (path) {
+     for (let i = 0; i < path.length; i++) {
        const curPoint = path[i]
-       if (curPoint.toBreak.length > 0 || curPoint.toPlace.length > 0) break
+-      if (curPoint.toBreak.length > 0 || curPoint.toPlace.length > 0) break
++      // A useOne (open a gate/door on the way through) is a click, not a placement:
++      // it must not stop the pass, or this node and every one after it keep their
++      // raw corner coordinates and the executor steers into the frame
++      if (curPoint.toBreak.length > 0 || curPoint.toPlace.some(p => !p.useOne)) break
        const b = bot.blockAt(new Vec3(curPoint.x, curPoint.y, curPoint.z))
-+
-+      // openned doors have small Collision box
-+      // that may stop the bot from moving forward
-+      if(i === 0 && b?.name.includes('door')) {
-+        curPoint.x = Math.floor(curPoint.x) + 0.5
-+        curPoint.y = Math.floor(curPoint.y)
-+        curPoint.z = Math.floor(curPoint.z) + 0.5
-+        continue
-+      }
-+
-       if (b && (b.type === waterType || ((b.type === ladderId || b.type === vineId) && i + 1 < path.length && path[i + 1].y < curPoint.y))) {
+-      if (b && (b.type === waterType || ((b.type === ladderId || b.type === vineId) && i + 1 < path.length && path[i + 1].y < curPoint.y))) {
++      // An openable block is a doorway: its node is the floor centre. getPositionOnTopOf
++      // would put it on top of the swung-open leaf (offset ~0.9 and a block up), which
++      // the walk simulation can never reach â the bot stands in the open doorway until 'stuck'
++      const doorway = stateMovements && stateMovements.openable && b && stateMovements.openable.has(b.type)
++      const bamboo = b && b.name === 'bamboo'
++      const liquid = b && b.boundingBox === 'empty' && (stateMovements.liquids.has(b.type) || b.isWaterlogged === true)
++      if (b && (liquid || doorway || bamboo || ((b.type === ladderId || b.type === vineId) && i + 1 < path.length && path[i + 1].y < curPoint.y))) {
          curPoint.x = Math.floor(curPoint.x) + 0.5
          curPoint.y = Math.floor(curPoint.y)
-@@ -524,6 +539,9 @@ function inject (bot) {
+         curPoint.z = Math.floor(curPoint.z) + 0.5
+@@ -397,6 +419,15 @@
+ 
+   bot.on('blockUpdate', (oldBlock, newBlock) => {
+     if (!oldBlock || !newBlock) return
++    // The block disappearing because of our active dig is expected, not a route invalidation.
++    if (activeDigPosition && oldBlock.position &&
++      oldBlock.position.x === activeDigPosition.x &&
++      oldBlock.position.y === activeDigPosition.y &&
++      oldBlock.position.z === activeDigPosition.z &&
++      oldBlock.type !== newBlock.type && (newBlock.name === 'air' || newBlock.boundingBox === 'empty')) {
++      activeDigPosition = null
++      return
++    }
+     if (isPositionNearPath(oldBlock.position, path) && oldBlock.type !== newBlock.type) {
+       resetPath('block_updated', false)
+     }
+@@ -488,15 +519,31 @@
+         const tool = bot.pathfinder.bestHarvestTool(block)
+         fullStop()
+ 
++        const digKey = `${b.x},${b.y},${b.z}`
++        activeDigPosition = new Vec3(b.x, b.y, b.z)
+         const digBlock = () => {
+-          bot.dig(block, true)
+-            .catch(_ignoreError => {
++          bot.dig(block, true).then(() => {
++            failedDigAttempts.delete(digKey)
++            activeDigPosition = null
++            lastNodeTime = performance.now()
++            digging = false
++          }, error => {
++            activeDigPosition = null
++            const attempts = (failedDigAttempts.get(digKey) || 0) + 1
++            failedDigAttempts.set(digKey, attempts)
++            failedDigTotal++
++            if (failedDigAttempts.size > 128) failedDigAttempts.delete(failedDigAttempts.keys().next().value)
++            // Stop after repeated failure at one block or a broader repeated-dig failure cycle.
++            if (attempts >= 3 || failedDigTotal >= 12) {
++              bot.emit('pathfinder_dig_failed', {
++                position: block.position.clone(), attempts, totalAttempts: failedDigTotal, error
++              })
+               resetPath('dig_error')
+-            })
+-            .then(function () {
+-              lastNodeTime = performance.now()
+-              digging = false
+-            })
++              stop()
++              return
++            }
++            resetPath('dig_error')
++          })
+         }
+ 
+         if (!tool) {
+@@ -524,9 +571,11 @@
          bot.activateBlock(bot.blockAt(new Vec3(placingBlock.x, placingBlock.y, placingBlock.z))).then(() => {
            lockUseBlock.release()
            placingBlock = nextPoint.toPlace.shift()
-+          if (!placingBlock) {
-+            placing = false
-+          }
++          if (!placingBlock) placing = false
          }, err => {
            console.error(err)
            lockUseBlock.release()
-@@ -550,6 +568,7 @@ function inject (bot) {
-             lockEquipItem.release()
-             const refBlock = bot.blockAt(new Vec3(placingBlock.x, placingBlock.y, placingBlock.z), false)
-             if (!lockPlaceBlock.tryAcquire()) return
-+            bot.world.setBlockStateId(refBlock.position.offset(placingBlock.dx, placingBlock.dy, placingBlock.dz), 1)
-             if (interactableBlocks.includes(refBlock.name)) {
-               bot.setControlState('sneak', true)
-             }
-@@ -557,6 +576,7 @@ function inject (bot) {
++          resetPath('use_one_error')
+         })
+         return
+       }
+@@ -557,6 +606,7 @@
                .then(function () {
                  // Dont release Sneak if the block placement was not successful
                  bot.setControlState('sneak', false)
@@ -64,17 +164,20 @@ index b38bd30..2ca8205 100644
                  if (bot.pathfinder.LOSWhenPlacingBlocks && placingBlock.returnPos) returningPos = placingBlock.returnPos.clone()
                })
                .catch(_ignoreError => {
-@@ -576,7 +596,7 @@ function inject (bot) {
+@@ -576,7 +626,7 @@
      let dx = nextPoint.x - p.x
      const dy = nextPoint.y - p.y
      let dz = nextPoint.z - p.z
 -    if (Math.abs(dx) <= 0.35 && Math.abs(dz) <= 0.35 && Math.abs(dy) < 1) {
-+    if (Math.abs(dx) <= 0.175 && Math.abs(dz) <= 0.175 && Math.abs(dy) < 1) {
++    if (Math.abs(dx) <= 0.35 && Math.abs(dz) <= 0.35 && Math.abs(dy) < (bot.entity.isInWater && dy > 0 ? 0.25 : 1)) {
        // arrived at next point
        lastNodeTime = performance.now()
        if (stopPathing) {
-@@ -611,6 +631,9 @@ function inject (bot) {
+@@ -609,8 +659,12 @@
+     bot.setControlState('jump', false)
+ 
      if (bot.entity.isInWater) {
++      if (Math.abs(dx) <= 0.35 && Math.abs(dz) <= 0.35) bot.setControlState('forward', false)
        bot.setControlState('jump', true)
        bot.setControlState('sprint', false)
 +    } else if (bot.entity.isInLava) {
@@ -84,24 +187,35 @@ index b38bd30..2ca8205 100644
        bot.setControlState('jump', false)
        bot.setControlState('sprint', true)
 diff --git a/node_modules/mineflayer-pathfinder/lib/movements.js b/node_modules/mineflayer-pathfinder/lib/movements.js
-index a7e3505..84a0841 100644
 --- a/node_modules/mineflayer-pathfinder/lib/movements.js
 +++ b/node_modules/mineflayer-pathfinder/lib/movements.js
-@@ -50,7 +50,12 @@ class Movements {
+@@ -21,7 +21,7 @@
+     this.bot = bot
+ 
+     this.canDig = true
+-    this.digCost = 1
++    this.digCost = 8 // Prefer jumping or a safe detour over breaking ordinary terrain.
+     this.placeCost = 1
+     this.liquidCost = 1
+     this.entityCost = 1
+@@ -50,11 +50,15 @@
      this.blocksToAvoid.add(registry.blocksByName.fire.id)
      if (registry.blocksByName.cobweb) this.blocksToAvoid.add(registry.blocksByName.cobweb.id)
      if (registry.blocksByName.web) this.blocksToAvoid.add(registry.blocksByName.web.id)
 -    this.blocksToAvoid.add(registry.blocksByName.lava.id)
-+    
-+    // Only avoid lava if bot is not currently in lava
-+    // Check if bot.entity exists and is initialized
-+    if (!bot.entity || !bot.entity.isInLava) {
-+      this.blocksToAvoid.add(registry.blocksByName.lava.id)
-+    }
++    this.updateLavaAvoidance()
  
      this.liquids = new Set()
      this.liquids.add(registry.blocksByName.water.id)
-@@ -62,7 +67,13 @@ class Movements {
+     this.liquids.add(registry.blocksByName.lava.id)
++    // These blocks contain water even though their block ID is not water.
++    for (const name of ['seagrass', 'tall_seagrass', 'kelp', 'kelp_plant', 'bubble_column']) {
++      if (registry.blocksByName[name]) this.liquids.add(registry.blocksByName[name].id)
++    }
+ 
+     this.gravityBlocks = new Set()
+     this.gravityBlocks.add(registry.blocksByName.sand.id)
+@@ -62,7 +66,13 @@
  
      this.climbables = new Set()
      this.climbables.add(registry.blocksByName.ladder.id)
@@ -116,14 +230,12 @@ index a7e3505..84a0841 100644
      this.emptyBlocks = new Set()
  
      this.replaceables = new Set()
-@@ -92,13 +103,15 @@ class Movements {
+@@ -92,13 +102,13 @@
        }
      })
      registry.blocksArray.forEach(block => {
 -      if (this.interactableBlocks.has(block.name) && block.name.toLowerCase().includes('gate') && !block.name.toLowerCase().includes('iron')) {
-+      if (this.interactableBlocks.has(block.name) 
-+        && (block.name.toLowerCase().includes('gate') || block.name.toLowerCase().includes('door') || block.name.toLowerCase().includes('trapdoor'))
-+        && !block.name.toLowerCase().includes('iron')) {
++      if ((block.name.endsWith('_fence_gate') || block.name.endsWith('_door') || block.name.endsWith('_trapdoor')) && !block.name.toLowerCase().includes('iron')) {
          // console.info(block)
          this.openable.add(block.id)
        }
@@ -134,132 +246,255 @@ index a7e3505..84a0841 100644
  
      this.exclusionAreasStep = []
      this.exclusionAreasBreak = []
-@@ -230,8 +243,13 @@ class Movements {
+@@ -230,10 +240,16 @@
        }
      }
      b.climbable = this.climbables.has(b.type)
 -    b.safe = (b.boundingBox === 'empty' || b.climbable || this.carpets.has(b.type)) && !this.blocksToAvoid.has(b.type)
 -    b.physical = b.boundingBox === 'block' && !this.fences.has(b.type)
-+    
-+    // Enhanced trapdoor logic - open trapdoors are safe to pass through
-+    const isOpenTrapdoor = this.openable.has(b.type) && b.name.includes('trapdoor') && b._properties?.open === true
-+    const isClosedTrapdoor = this.openable.has(b.type) && b.name.includes('trapdoor') && b._properties?.open !== true
-+    
-+    b.safe = (b.boundingBox === 'empty' || b.climbable || this.carpets.has(b.type) || isOpenTrapdoor) && !this.blocksToAvoid.has(b.type)
-+    b.physical = (b.boundingBox === 'block' && !this.fences.has(b.type)) || isClosedTrapdoor
++    const properties = typeof b.getProperties === 'function' ? b.getProperties() : (b._properties || {})
++    const isOpenTrapdoor = this.openable.has(b.type) && b.name.includes('trapdoor') && properties.open === true
++    const isClosedTrapdoor = this.openable.has(b.type) && b.name.includes('trapdoor') && properties.open !== true
++    // Bamboo is a thin collision column despite minecraft-data's full-block boundingBox label.
++    const isThinBamboo = b.name === 'bamboo' && Array.isArray(b.shapes) && b.shapes.length > 0 &&
++      b.shapes.every(shape => shape[4] >= 0.999 && shape[3] - shape[0] <= 0.25 && shape[5] - shape[2] <= 0.25) && !b.climbable
++    b.safe = (b.boundingBox === 'empty' || b.climbable || this.carpets.has(b.type) || isThinBamboo || isOpenTrapdoor) && !this.blocksToAvoid.has(b.type)
++    b.physical = ((b.boundingBox === 'block' && !this.fences.has(b.type) && !isThinBamboo) || isClosedTrapdoor)
      b.replaceable = this.replaceables.has(b.type) && !b.physical
-     b.liquid = this.liquids.has(b.type)
+-    b.liquid = this.liquids.has(b.type)
++    b.liquid = this.liquids.has(b.type) || b.isWaterlogged === true || properties.waterlogged === true
      b.height = pos.y + dy
-@@ -284,6 +302,18 @@ class Movements {
+     b.canFall = this.gravityBlocks.has(b.type)
+     b.openable = this.openable.has(b.type)
+@@ -284,6 +300,7 @@
      cost += this.exclusionStep(block) // Is excluded so can't move or break
      cost += this.getNumEntitiesAt(block.position, 0, 0, 0) * this.entityCost
      if (block.safe) return cost
-+
-+    // process door cost
-+    if ((this.canOpenDoors && block.openable)
-+      || (block.openable && block._properties?.open === true)) {
-+      return cost
-+    }
-+
-+    // Handle trapdoors specifically - they can be opened instead of broken
-+    if (this.canOpenDoors && block.openable && block.name.includes('trapdoor') && !block.name.includes('iron')) {
-+      return cost + 1 // Small cost for opening trapdoor
-+    }
-+
++    if (this.canOpenDoors && block.openable) return cost
      if (!this.safeToBreak(block)) return 100 // Can't break, so can't move
      toBreak.push(block.position)
  
-@@ -387,8 +417,8 @@ class Movements {
-     cost += this.safeOrBreak(blockB, toBreak)
+@@ -379,7 +396,7 @@
+         cost += this.exclusionBreak(blockD)
+         toBreak.push(blockD.position)
+       }
+-      cost += this.exclusionPlace(blockC)
++      cost += this.exclusionPlace(blockD)
+       toPlace.push({ x: node.x, y: node.y - 1, z: node.z, dx: dir.x, dy: 0, dz: dir.z })
+       cost += this.placeCost // additional cost for placing a block
+     }
+@@ -388,7 +405,7 @@
      if (cost > 100) return
  
--    // Open fence gates
+     // Open fence gates
 -    if (this.canOpenDoors && blockC.openable && blockC.shapes && blockC.shapes.length !== 0) {
-+    // Open fence gates and doors
-+    if (this.canOpenDoors && blockC.openable && !blockC._properties.open) {
++    if (this.canOpenDoors && blockC.openable && !blockC.getProperties().open) {
        toPlace.push({ x: node.x + dir.x, y: node.y, z: node.z + dir.z, dx: 0, dy: 0, dz: 0, useOne: true }) // Indicate that a block should be used on this block not placed
      } else {
        cost += this.safeOrBreak(blockC, toBreak)
-@@ -554,6 +584,54 @@ class Movements {
+@@ -406,6 +423,16 @@
+ 
+     const blockC = this.getBlock(node, dir.x, 0, dir.z) // Landing block or standing on block when jumping up by 1
+     const y = blockC.physical ? 1 : 0
++    // A diagonal jump can clip the corner of the raised block. Use the
++    // cardinal jump instead, where the executor can approach it head-on.
++    if (y === 1) return
++    // Avoid diagonal corner-cutting through bamboo's narrow stalk collision shape.
++    const bambooCrossing = [
++      [0, 0, dir.z], [0, 1, dir.z],
++      [dir.x, 0, 0], [dir.x, 1, 0],
++      [dir.x, 0, dir.z], [dir.x, 1, dir.z]
++    ].some(([dx, dy, dz]) => this.getBlock(node, dx, dy, dz).name === 'bamboo')
++    if (bambooCrossing) return
+ 
+     const block0 = this.getBlock(node, 0, -1, 0)
+ 
+@@ -414,6 +441,7 @@
+     const blockB1 = this.getBlock(node, 0, y + 1, dir.z)
+     const blockC1 = this.getBlock(node, 0, y, dir.z)
+     const blockD1 = this.getBlock(node, 0, y - 1, dir.z)
++    if (!blockB1.safe || !blockC1.safe) return
+     cost1 += this.safeOrBreak(blockB1, toBreak1)
+     cost1 += this.safeOrBreak(blockC1, toBreak1)
+     if (blockD1.height - block0.height > 1.2) cost1 += this.safeOrBreak(blockD1, toBreak1)
+@@ -423,6 +451,7 @@
+     const blockB2 = this.getBlock(node, dir.x, y + 1, 0)
+     const blockC2 = this.getBlock(node, dir.x, y, 0)
+     const blockD2 = this.getBlock(node, dir.x, y - 1, 0)
++    if (!blockB2.safe || !blockC2.safe) return
+     cost2 += this.safeOrBreak(blockB2, toBreak2)
+     cost2 += this.safeOrBreak(blockC2, toBreak2)
+     if (blockD2.height - block0.height > 1.2) cost2 += this.safeOrBreak(blockD2, toBreak2)
+@@ -554,6 +583,61 @@
      neighbors.push(new Move(node.x, node.y + 1, node.z, node.remainingBlocks - toPlace.length, cost, toBreak, toPlace))
    }
  
-+  getMoveClimbUpThroughTrapdoor (node, neighbors) {
-+    const blockCurrent = this.getBlock(node, 0, 0, 0) // Current position (should be climbable)
-+    const blockAbove = this.getBlock(node, 0, 1, 0) // Block directly above
-+    const blockCeiling = this.getBlock(node, 0, 2, 0) // Trapdoor or ceiling block
-+    
-+    // Only attempt this move if we're on a climbable block (ladder/vine)
-+    if (!blockCurrent.climbable) return
-+    
-+    // Check if there's a closed trapdoor above us
-+    if (!blockCeiling.openable || blockCeiling._properties?.open === true) return
-+    
-+    let cost = 2 // Base cost for climbing up and opening trapdoor
-+    const toBreak = []
-+    const toPlace = []
-+    
-+    // Make sure we can break/pass through the block above if needed
-+    cost += this.safeOrBreak(blockAbove, toBreak)
-+    if (cost > 100) return
-+    
-+    // Add cost for opening the trapdoor
-+    toPlace.push({ x: node.x, y: node.y + 2, z: node.z, dx: 0, dy: 0, dz: 0, useOne: true })
-+    
-+    neighbors.push(new Move(node.x, node.y + 2, node.z, node.remainingBlocks - toPlace.length, cost, toBreak, toPlace))
++  getMoveWaterExit (node, neighbors) {
++    const water = this.bot.registry.blocksByName.water.id
++    const current = this.getBlock(node, 0, 0, 0)
++    if (current.type !== water || !current.safe) return
++    const above = this.getBlock(node, 0, 1, 0)
++    const overhead = this.getBlock(node, 0, 2, 0)
++    if (!above.safe || !overhead.safe) return
++
++    // Swimming upward needs no scaffolding, unlike the ordinary tower move.
++    if (above.type === water) {
++      const toBreak = []
++      const cost = 1 + this.liquidCost + this.safeOrBreak(above, toBreak) + this.safeOrBreak(overhead, toBreak)
++      if (cost < 100) {
++        neighbors.push(new Move(node.x, node.y + 1, node.z, node.remainingBlocks, cost, toBreak))
++      }
++    }
++
++    for (const dir of cardinalDirections) {
++      const shore = this.getBlock(node, dir.x, 0, dir.z)
++      if (!shore.physical || this.blocksToAvoid.has(shore.type)) continue
++      const feet = this.getBlock(node, dir.x, 1, dir.z)
++      const head = this.getBlock(node, dir.x, 2, dir.z)
++      if (feet.liquid || head.liquid) continue
++      const toBreak = []
++      const cost = 2 + this.liquidCost + this.safeOrBreak(feet, toBreak) + this.safeOrBreak(head, toBreak)
++      if (cost >= 100) continue
++      neighbors.push(new Move(node.x + dir.x, node.y + 1, node.z + dir.z, node.remainingBlocks, cost, toBreak))
++    }
 +  }
 +
-+  // Enhanced ladder/vine climbing that can handle stepping on top and jumping
-+  getMoveClimbTop (node, neighbors) {
-+    const blockCurrent = this.getBlock(node, 0, 0, 0) // Current position (should be climbable)
-+    const blockAbove = this.getBlock(node, 0, 1, 0) // Block directly above
-+    
-+    // Only attempt this move if we're on a climbable block (ladder/vine)
-+    if (!blockCurrent.climbable) return
-+    
-+    // Check if we can step on top of the ladder/vine and then jump up
-+    if (!blockAbove.safe) return
-+    
-+    let cost = 2 // Cost for climbing to top of ladder and jumping
++  getMoveClimbUpThroughTrapdoor (node, neighbors) {
++    const current = this.getBlock(node, 0, 0, 0)
++    const above = this.getBlock(node, 0, 1, 0)
++    const ceiling = this.getBlock(node, 0, 2, 0)
++    if (!current.climbable || !ceiling.openable) return
++    const properties = typeof ceiling.getProperties === 'function' ? ceiling.getProperties() : (ceiling._properties || {})
++    if (properties.open === true) return
 +    const toBreak = []
-+    const toPlace = []
-+    
-+    // Check if there's space to jump up from the top of the ladder
-+    const blockJumpTarget = this.getBlock(node, 0, 2, 0)
-+    cost += this.safeOrBreak(blockJumpTarget, toBreak)
-+    if (cost > 100) return
-+    
-+    neighbors.push(new Move(node.x, node.y + 2, node.z, node.remainingBlocks - toPlace.length, cost, toBreak, toPlace))
++    const cost = 2 + this.safeOrBreak(above, toBreak)
++    if (cost >= 100) return
++    // useOne activates the trapdoor; it does not consume a scaffold block.
++    const toUse = [{ x: node.x, y: node.y + 2, z: node.z, dx: 0, dy: 0, dz: 0, useOne: true }]
++    neighbors.push(new Move(node.x, node.y + 2, node.z, node.remainingBlocks, cost, toBreak, toUse))
++  }
++
++  getMoveClimbTop (node, neighbors) {
++    const current = this.getBlock(node, 0, 0, 0)
++    const above = this.getBlock(node, 0, 1, 0)
++    if (!current.climbable || !above.safe) return
++    const toBreak = []
++    const cost = 2 + this.safeOrBreak(this.getBlock(node, 0, 2, 0), toBreak)
++    if (cost >= 100) return
++    neighbors.push(new Move(node.x, node.y + 2, node.z, node.remainingBlocks, cost, toBreak))
 +  }
 +
    // Jump up, down or forward over a 1 block gap
    getMoveParkourForward (node, dir, neighbors) {
      const block0 = this.getBlock(node, 0, -1, 0)
-@@ -656,8 +734,27 @@ class Movements {
+@@ -655,9 +739,18 @@
+ 
      this.getMoveDown(node, neighbors)
      this.getMoveUp(node, neighbors)
- 
-+    // Enhanced climbing moves for ladders, vines, and trapdoors
++    this.getMoveWaterExit(node, neighbors)
 +    this.getMoveClimbUpThroughTrapdoor(node, neighbors)
 +    this.getMoveClimbTop(node, neighbors)
-+
+ 
      return neighbors
    }
 +
-+  // Update lava avoidance based on bot's current state
 +  updateLavaAvoidance () {
-+    const registry = this.bot.registry
-+    const lavaId = registry.blocksByName.lava.id
-+    
-+    // Check if bot.entity exists and is initialized
-+    if (this.bot.entity && this.bot.entity.isInLava) {
-+      // If bot is in lava, allow pathfinding through lava to escape
-+      this.blocksToAvoid.delete(lavaId)
-+    } else {
-+      // If bot is not in lava, avoid lava blocks
-+      this.blocksToAvoid.add(lavaId)
-+    }
++    const lavaId = this.bot.registry.blocksByName.lava.id
++    if (this.bot.entity?.isInLava) this.blocksToAvoid.delete(lavaId)
++    else this.blocksToAvoid.add(lavaId)
 +  }
  }
  
  module.exports = Movements
+diff --git a/node_modules/mineflayer-pathfinder/lib/goals.js b/node_modules/mineflayer-pathfinder/lib/goals.js
+--- a/node_modules/mineflayer-pathfinder/lib/goals.js
++++ b/node_modules/mineflayer-pathfinder/lib/goals.js
+@@ -172,7 +172,7 @@
+   }
+ 
+   isEnd (node) {
+-    if (node.distanceTo(this.pos.offset(0, this.entityHeight, 0)) > this.reach) return false
++    if (node.offset(0, this.entityHeight, 0).distanceTo(this.pos) > this.reach) return false
+     // Check faces that could be seen from the current position. If the delta is smaller then 0.5 that means the bot cam most likely not see the face as the block is 1 block thick
+     // this could be false for blocks that have a smaller bounding box then 1x1x1
+     const dx = node.x - (this.pos.x + 0.5)
+@@ -212,8 +212,8 @@
+     this.goal = new GoalLookAtBlock(new Vec3(x, y, z), bot, options)
+   }
+ 
+-  isEnd () {
+-    return this.goal.isEnd()
++  isEnd (node) {
++    return this.goal.isEnd(node)
+   }
+ 
+   heuristic (node) {
+@@ -273,7 +273,7 @@
+   }
+ 
+   heuristic (node) {
+-    let max = Number.MIN_VALUE
++    let max = -Infinity
+     for (const i in this.goals) {
+       max = Math.max(max, this.goals[i].heuristic(node))
+     }
+diff --git a/node_modules/mineflayer-pathfinder/lib/goto.js b/node_modules/mineflayer-pathfinder/lib/goto.js
+--- a/node_modules/mineflayer-pathfinder/lib/goto.js
++++ b/node_modules/mineflayer-pathfinder/lib/goto.js
+@@ -14,18 +14,20 @@
+    * @returns {Promise} - resolves on success, rejects on error
+    */
+ function goto (bot, goal) {
+-  return new Promise((resolve, reject) => {
++  const promise = new Promise((resolve, reject) => {
+     function goalReached () {
+       cleanup()
+     }
+ 
+     function noPathListener (results) {
+-      if (results.path.length === 0) {
+-        cleanup()
+-      } else if (results.status === 'noPath') {
++      // A search that fails or is still slicing reconstructs its best node, which is the start node
++      // and so an empty path. Only a 'success' with nothing to walk means the goal is already met.
++      if (results.status === 'noPath') {
+         cleanup(error('NoPath', 'No path to the goal!'))
+       } else if (results.status === 'timeout') {
+         cleanup(error('Timeout', 'Took to long to decide path to goal!'))
++      } else if (results.status === 'success' && results.path.length === 0) {
++        cleanup()
+       }
+     }
+ 
+@@ -45,6 +47,9 @@
+       bot.removeListener('goal_updated', goalChangedListener)
+       bot.removeListener('path_stop', pathStopped)
+ 
++      // A failed search must not leave an active goal behind.
++      if (err && bot.pathfinder.goal === goal) bot.pathfinder.setGoal(null)
++
+       // Run callback on next event stack to let pathfinder properly cleanup,
+       // otherwise chaining waypoints does not work properly.
+       setTimeout(() => {
+@@ -62,6 +67,9 @@
+     bot.on('goal_updated', goalChangedListener)
+     bot.pathfinder.setGoal(goal)
+   })
++  // Keep cancellation rejections handled if an upper layer has stopped awaiting.
++  promise.catch(() => {})
++  return promise
+ }
+ 
+ module.exports = goto
+diff --git a/node_modules/mineflayer-pathfinder/lib/heap.js b/node_modules/mineflayer-pathfinder/lib/heap.js
+--- a/node_modules/mineflayer-pathfinder/lib/heap.js
++++ b/node_modules/mineflayer-pathfinder/lib/heap.js
+@@ -57,7 +57,7 @@
+     const cost = val.f
+     do {
+       let smallerChildNode = this.heap[smallerChild]
+-      if (smallerChild < size - 1) {
++      if (smallerChild < size) {
+         const rightChildNode = this.heap[smallerChild + 1]
+         if (smallerChildNode.f > rightChildNode.f) {
+           smallerChild++
