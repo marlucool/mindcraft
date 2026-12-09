@@ -10,6 +10,7 @@ on:
       - 'tests/world_*.test.js'
       - 'tests/recipe_accounting.test.js'
       - 'src/agent/library/skills.js'
+      - 'src/agent/modes.js'
       - 'src/agent/library/world.js'
       - 'src/utils/mcdata.js'
       - 'src/utils/recipe_accounting.js'
@@ -21,6 +22,7 @@ on:
       - 'tests/world_*.test.js'
       - 'tests/recipe_accounting.test.js'
       - 'src/agent/library/skills.js'
+      - 'src/agent/modes.js'
       - 'src/agent/library/world.js'
       - 'src/utils/mcdata.js'
       - 'src/utils/recipe_accounting.js'
@@ -51,6 +53,7 @@ jobs:
       - name: Check edited JavaScript syntax
         run: |
           node --check src/agent/library/skills.js
+          node --check src/agent/modes.js
           node --check src/agent/library/world.js
           node --check src/utils/mcdata.js
           node --check src/utils/recipe_accounting.js
