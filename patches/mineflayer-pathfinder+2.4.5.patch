@@ -121,6 +121,7 @@ diff --git a/node_modules/mineflayer-pathfinder/index.js b/node_modules/mineflay
 +            digging = false
 +          }, error => {
 +            activeDigPosition = null
++            digging = false
 +            const attempts = (failedDigAttempts.get(digKey) || 0) + 1
 +            failedDigAttempts.set(digKey, attempts)
 +            failedDigTotal++
