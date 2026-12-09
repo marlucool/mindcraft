@@ -1340,88 +1340,110 @@ export async function goToPlayer(bot, username, distance=3) {
         return true;
     }
 
-    bot.modes.pause('self_defense');
-    bot.modes.pause('cowardice');
     const player = bot.players?.[username]?.entity;
     if (!player) {
         log(bot, `Could not find ${username}.`);
         return false;
     }
 
-    distance = Math.max(Number.isFinite(distance) ? distance : 3, 0.5);
-    const goal = new pf.goals.GoalFollow(player, distance);
-    const reached = await goToGoal(bot, goal);
-    if (!reached) {
-        log(bot, `Could not reach ${username}.`);
-        return false;
+    const temporarilyPaused = [];
+    for (const mode of ['self_defense', 'cowardice']) {
+        if (!bot.modes.isPaused?.(mode)) {
+            bot.modes.pause(mode);
+            temporarilyPaused.push(mode);
+        }
     }
 
-    log(bot, `You have reached ${username}.`);
-    return true;
+    try {
+        distance = Math.max(Number.isFinite(distance) ? distance : 3, 0.5);
+        const goal = new pf.goals.GoalFollow(player, distance);
+        const reached = await goToGoal(bot, goal);
+        if (!reached) {
+            log(bot, `Could not reach ${username}.`);
+            return false;
+        }
+
+        log(bot, `You have reached ${username}.`);
+        return true;
+    } finally {
+        for (const mode of temporarilyPaused) bot.modes.unpause(mode);
+    }
 }
 
 export async function followPlayer(bot, username, distance=4) {
     /**
-     * Follow the given player endlessly. Will not return until the code is manually stopped.
-     * @param {MinecraftBot} bot, reference to the minecraft bot.
-     * @param {string} username, the username of the player to follow.
-     * @returns {Promise<boolean>} true if the player was found, false otherwise.
-     * @example
-     * await skills.followPlayer(bot, "player");
-     **/
+     * Follow a player until interrupted.
+     * @param {MinecraftBot} bot
+     * @param {string} username
+     * @param {number} distance
+     * @returns {Promise<boolean>}
+     */
     const player = bot.players?.[username]?.entity;
     if (!player) return false;
 
     const move = new pf.Movements(bot);
     move.digCost = 10;
     bot.pathfinder.setMovements(move);
+
+    const temporarilyPaused = new Set();
+    const pauseTemporarily = mode => {
+        if (!bot.modes.isPaused?.(mode)) {
+            bot.modes.pause(mode);
+            temporarilyPaused.add(mode);
+        }
+    };
+    const resumeTemporarily = mode => {
+        if (temporarilyPaused.delete(mode)) bot.modes.unpause(mode);
+    };
+
     let doorCheckInterval = startDoorInterval(bot);
+    try {
+        bot.pathfinder.setGoal(new pf.goals.GoalFollow(player, distance), true);
+        log(bot, `You are now actively following player ${username}.`);
 
-    bot.pathfinder.setGoal(new pf.goals.GoalFollow(player, distance), true);
-    log(bot, `You are now actively following player ${username}.`);
+        while (!bot.interrupt_code && player.isValid !== false) {
+            await new Promise(resolve => setTimeout(resolve, 500));
+            const distanceFromPlayer = bot.entity.position.distanceTo(player.position);
 
+            const teleportDistance = 100;
+            const ignoreModesDistance = 30;
+            const nearbyDistance = distance + 2;
 
-    while (!bot.interrupt_code) {
-        await new Promise(resolve => setTimeout(resolve, 500));
-        // in cheat mode, if the distance is too far, teleport to the player
-        const distance_from_player = bot.entity.position.distanceTo(player.position);
-
-        const teleport_distance = 100;
-        const ignore_modes_distance = 30; 
-        const nearby_distance = distance + 2;
-
-        if (distance_from_player > teleport_distance && bot.modes.isOn('cheat')) {
-            // teleport with cheat mode
-            await goToPlayer(bot, username);
-        }
-        else if (distance_from_player > ignore_modes_distance) {
-            // these modes slow down the bot, and we want to catch up
-            bot.modes.pause('item_collecting');
-            bot.modes.pause('hunting');
-            bot.modes.pause('torch_placing');
-        }
-        else if (distance_from_player <= ignore_modes_distance) {
-            bot.modes.unpause('item_collecting');
-            bot.modes.unpause('hunting');
-            bot.modes.unpause('torch_placing');
-        }
-
-        if (distance_from_player <= nearby_distance) {
-            clearInterval(doorCheckInterval);
-            doorCheckInterval = null;
-            bot.modes.pause('unstuck');
-            bot.modes.pause('elbow_room');
-        }
-        else {
-            if (!doorCheckInterval) {
-                doorCheckInterval = startDoorInterval(bot);
+            if (distanceFromPlayer > teleportDistance && bot.modes.isOn('cheat')) {
+                await goToPlayer(bot, username);
             }
-            bot.modes.unpause('unstuck');
-            bot.modes.unpause('elbow_room');
+
+            if (distanceFromPlayer > ignoreModesDistance) {
+                pauseTemporarily('item_collecting');
+                pauseTemporarily('hunting');
+                pauseTemporarily('torch_placing');
+            } else {
+                resumeTemporarily('item_collecting');
+                resumeTemporarily('hunting');
+                resumeTemporarily('torch_placing');
+            }
+
+            if (distanceFromPlayer <= nearbyDistance) {
+                if (doorCheckInterval) {
+                    clearInterval(doorCheckInterval);
+                    doorCheckInterval = null;
+                }
+                pauseTemporarily('unstuck');
+                pauseTemporarily('elbow_room');
+            } else {
+                if (!doorCheckInterval) doorCheckInterval = startDoorInterval(bot);
+                resumeTemporarily('unstuck');
+                resumeTemporarily('elbow_room');
+            }
         }
+        return !bot.interrupt_code;
+    } finally {
+        if (doorCheckInterval) clearInterval(doorCheckInterval);
+        bot.pathfinder.stop();
+        bot.pathfinder.setGoal(null);
+        bot.clearControlStates?.();
+        for (const mode of temporarilyPaused) bot.modes.unpause(mode);
     }
-    clearInterval(doorCheckInterval);
-    return true;
 }
 
 export async function goToPosition(bot, x, y, z, min_distance=2) {
