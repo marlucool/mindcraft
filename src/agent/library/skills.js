@@ -1653,7 +1653,7 @@ async function directWalkToGoal(bot, goal) {
         return false;
     }
 
-    const tolerance = goal.range || 3;
+    const tolerance = Number.isFinite(goal.range) ? Math.max(0, goal.range) : 3;
     const maxTimeMs = 120000; // 2 minutes max
     const startTime = Date.now();
     let stuckCount = 0;
@@ -1681,9 +1681,10 @@ async function directWalkToGoal(bot, goal) {
             return false;
         }
         const cur = bot.entity.position;
-        const dx = tx - cur.x, dz = tz - cur.z;
+        const dx = tx - cur.x, dy = ty - cur.y, dz = tz - cur.z;
         const distXZ = Math.sqrt(dx*dx + dz*dz);
-        if (distXZ <= tolerance) {
+        const distanceToGoal = Math.sqrt(dx*dx + dy*dy + dz*dz);
+        if (distanceToGoal <= tolerance) {
             bot.controlState.forward = false;
             log(bot, `directWalk reached target at ${cur.floored()}.`);
             return true;  // finally will restore listeners
