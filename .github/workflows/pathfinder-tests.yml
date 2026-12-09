@@ -8,12 +8,12 @@ on:
       - 'patches/mineflayer-pathfinder+2.4.5.patch'
       - 'tests/pathfinder_*.test.js'
       - 'tests/recipe_accounting.test.js'
-      - 'tests/recipe_accounting.test.js'
       - '.github/workflows/pathfinder-tests.yml'
   pull_request:
     paths:
       - 'patches/mineflayer-pathfinder+2.4.5.patch'
       - 'tests/pathfinder_*.test.js'
+      - 'tests/recipe_accounting.test.js'
       - '.github/workflows/pathfinder-tests.yml'
 
 permissions:
