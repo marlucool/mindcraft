@@ -80,6 +80,7 @@ export async function craftRecipe(bot, itemName, num=1) {
                     log(bot, `Could not place a crafting table for ${itemName}.`);
                     return false;
                 }
+                placedTable = true;
 
                 craftingTable = world.getNearestBlock(bot, 'crafting_table', craftingTableRange);
                 if (!craftingTable) {
@@ -204,36 +205,45 @@ export async function smeltItem(bot, itemName, num=1) {
 
     let placedFurnace = false;
     let furnaceBlock = world.getNearestBlock(bot, 'furnace', 16);
-    if (!furnaceBlock && (world.getInventoryCounts(bot).furnace || 0) > 0) {
-        const pos = world.getNearestFreeSpace(bot, 1, 16);
-        if (!pos) {
-            log(bot, 'Could not find a safe space to place a furnace.');
-            return false;
-        }
-        if (!await placeBlock(bot, 'furnace', pos.x, pos.y, pos.z)) {
-            log(bot, 'Could not place a furnace.');
-            return false;
-        }
-        furnaceBlock = world.getNearestBlock(bot, 'furnace', 16);
-        if (!furnaceBlock) {
-            const atPosition = bot.blockAt(pos);
-            if (atPosition?.name === 'furnace') furnaceBlock = atPosition;
-        }
-        if (!furnaceBlock) {
-            log(bot, 'Furnace placement could not be verified.');
-            return false;
-        }
-        placedFurnace = true;
-    }
-
-    if (!furnaceBlock) {
-        log(bot, 'There is no furnace nearby and you do not have a furnace to place.');
-        return false;
-    }
-
     let furnace = null;
     let unstuckPaused = false;
+
     try {
+        if (!furnaceBlock && (world.getInventoryCounts(bot).furnace || 0) > 0) {
+            const pos = world.getNearestFreeSpace(bot, 1, 16);
+            if (!pos) {
+                log(bot, 'Could not find a safe space to place a furnace.');
+                return false;
+            }
+            if (!await placeBlock(bot, 'furnace', pos.x, pos.y, pos.z)) {
+                log(bot, 'Could not place a furnace.');
+                return false;
+            }
+            placedFurnace = true;
+
+            // Block updates can arrive after placeBlock resolves; poll the exact target
+            // instead of mistaking a delayed world update for a failed placement.
+            const placementDeadline = Date.now() + 2000;
+            while (!furnaceBlock && Date.now() < placementDeadline) {
+                const atPosition = bot.blockAt(pos);
+                if (atPosition?.name === 'furnace') {
+                    furnaceBlock = atPosition;
+                    break;
+                }
+                furnaceBlock = world.getNearestBlock(bot, 'furnace', 16);
+                if (!furnaceBlock) await new Promise(resolve => setTimeout(resolve, 100));
+            }
+            if (!furnaceBlock) {
+                log(bot, 'Furnace placement could not be verified; attempting cleanup.');
+                return false;
+            }
+        }
+
+        if (!furnaceBlock) {
+            log(bot, 'There is no furnace nearby and you do not have a furnace to place.');
+            return false;
+        }
+
         if (bot.entity.position.distanceTo(furnaceBlock.position) > 4) {
             const reached = await goToNearestBlock(bot, 'furnace', 4, 16);
             if (!reached) {
@@ -306,11 +316,12 @@ export async function smeltItem(bot, itemName, num=1) {
                 if (Number.isFinite(currentFuel)) lastFuel = currentFuel;
             }
 
-            if (furnace.outputItem()) {
-                const output = await furnace.takeOutput();
-                if (output) {
-                    smeltedItem = output;
-                    total += output.count;
+            const output = furnace.outputItem();
+            if (output) {
+                const taken = await furnace.takeOutput();
+                if (taken) {
+                    smeltedItem = taken;
+                    total += taken.count;
                     lastProgressAt = Date.now();
                 }
             }
@@ -318,7 +329,6 @@ export async function smeltItem(bot, itemName, num=1) {
             if (Date.now() - lastProgressAt > 30000) break;
         }
 
-        // Return unfinished input and unused fuel to inventory on timeout or interruption.
         if (furnace.inputItem()) await furnace.takeInput();
         if (furnace.fuelItem()) await furnace.takeFuel();
 
@@ -327,11 +337,11 @@ export async function smeltItem(bot, itemName, num=1) {
             return false;
         }
         if (total < requested) {
-            log(bot, `Only smelted ${total} ${mc.getItemName(smeltedItem.type)}.`);
+            log(bot, `Only smelted ${total} ${smeltedItem?.name || itemName}.`);
             return false;
         }
 
-        log(bot, `Successfully smelted ${itemName}, got ${total} ${mc.getItemName(smeltedItem.type)}.`);
+        log(bot, `Successfully smelted ${itemName}, got ${total} ${smeltedItem?.name || itemName}.`);
         return true;
     } catch (error) {
         log(bot, `Smelting ${itemName} failed: ${error.message}.`);
@@ -1468,16 +1478,15 @@ export async function goToNearestEntity(bot, entityType, min_distance=2, range=6
 }
 
 
-let _doorInterval = null;
+const _doorIntervals = new WeakMap();
 function startDoorInterval(bot) {
     /**
      * Start helper interval that opens nearby doors if the bot is stuck.
      * @param {MinecraftBot} bot, reference to the minecraft bot.
      * @returns {number} the interval id.
      **/
-    if (_doorInterval) {
-        clearInterval(_doorInterval);
-    }
+    const previousInterval = _doorIntervals.get(bot);
+    if (previousInterval) clearInterval(previousInterval);
     let prev_pos = bot.entity.position.clone();
     let prev_check = Date.now();
     let stuck_time = 0;
@@ -1521,7 +1530,7 @@ function startDoorInterval(bot) {
                      block.name.includes('fence_gate') ||
                      block.name.includes('trapdoor'))) 
                 {
-                    bot.activateBlock(block);
+                    bot.activateBlock(block).catch(error => log(bot, `Could not activate nearby door: ${error.message}.`));
                     break;
                 }
             }
@@ -1530,7 +1539,7 @@ function startDoorInterval(bot) {
         prev_pos = bot.entity.position.clone();
         prev_check = now;
     }, 200);
-    _doorInterval = doorCheckInterval;
+    _doorIntervals.set(bot, doorCheckInterval);
     return doorCheckInterval;
 }
 
@@ -1569,9 +1578,15 @@ export async function goToGoal(bot, goal) {
         let timedOut = false;
         try {
             const gotoPromise = bot.pathfinder.goto(goal);
-            const timeoutPromise = new Promise((_, reject) => 
-                setTimeout(() => { timedOut = true; reject(new Error('goto timeout')); }, gotoTimeout));
-            await Promise.race([gotoPromise, timeoutPromise]);
+            let timeoutId;
+            const timeoutPromise = new Promise((_, reject) => {
+                timeoutId = setTimeout(() => { timedOut = true; reject(new Error('goto timeout')); }, gotoTimeout);
+            });
+            try {
+                await Promise.race([gotoPromise, timeoutPromise]);
+            } finally {
+                clearTimeout(timeoutId);
+            }
             clearInterval(doorCheckInterval);
             return true;
         } catch (err) {
