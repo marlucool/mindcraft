@@ -9,6 +9,10 @@ on:
       - 'tests/pathfinder_*.test.js'
       - 'tests/world_*.test.js'
       - 'tests/recipe_accounting.test.js'
+      - 'src/agent/library/skills.js'
+      - 'src/agent/library/world.js'
+      - 'src/utils/mcdata.js'
+      - 'src/utils/recipe_accounting.js'
       - '.github/workflows/pathfinder-tests.yml'
   pull_request:
     paths:
@@ -16,6 +20,10 @@ on:
       - 'tests/pathfinder_*.test.js'
       - 'tests/world_*.test.js'
       - 'tests/recipe_accounting.test.js'
+      - 'src/agent/library/skills.js'
+      - 'src/agent/library/world.js'
+      - 'src/utils/mcdata.js'
+      - 'src/utils/recipe_accounting.js'
       - '.github/workflows/pathfinder-tests.yml'
 
 permissions:
