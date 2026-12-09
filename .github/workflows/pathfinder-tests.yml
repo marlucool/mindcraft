@@ -1,0 +1,39 @@
+name: Pathfinder regression tests
+
+on:
+  push:
+    branches:
+      - upload/pve-current-mindcraft-ce
+    paths:
+      - 'patches/mineflayer-pathfinder+2.4.5.patch'
+      - 'tests/pathfinder_*.test.js'
+      - '.github/workflows/pathfinder-tests.yml'
+  pull_request:
+    paths:
+      - 'patches/mineflayer-pathfinder+2.4.5.patch'
+      - 'tests/pathfinder_*.test.js'
+      - '.github/workflows/pathfinder-tests.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  pathfinder:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.13.0
+      - name: Install isolated pathfinder test dependencies
+        run: |
+          mkdir -p /tmp/pathfinder-test
+          cd /tmp/pathfinder-test
+          npm init -y
+          npm install --no-audit --no-fund mineflayer-pathfinder@2.4.5 minecraft-data@3.97.0 prismarine-block@1.23.0 vec3@0.1.10 patch-package@8.0.0
+          ln -s /tmp/pathfinder-test/node_modules "$GITHUB_WORKSPACE/node_modules"
+      - name: Apply repository's dependency patch
+        run: /tmp/pathfinder-test/node_modules/.bin/patch-package --patch-dir "$GITHUB_WORKSPACE/patches"
+      - name: Run pathfinder regression tests
+        run: node --test tests/pathfinder_*.test.js
