@@ -991,7 +991,19 @@ export async function placeBlock(bot, blockType, x, y, z, placeOn='bottom', dont
     // will throw error if an entity is in the way, and sometimes even if the block was placed
     try {
         if (item_name.includes('bucket')) {
-            await useToolOnBlock(bot, item_name, buildOffBlock);
+            const used = await useToolOnBlock(bot, item_name, buildOffBlock);
+            if (!used) return false;
+            const placementDeadline = Date.now() + 1500;
+            while (Date.now() < placementDeadline) {
+                const observed = bot.blockAt(target_dest);
+                if (observed && observed.name === blockType) {
+                    log(bot, `Placed ${blockType} at ${target_dest}.`);
+                    return true;
+                }
+                await new Promise(resolve => setTimeout(resolve, 100));
+            }
+            log(bot, `Placement of ${blockType} at ${target_dest} was not confirmed by the server.`);
+            return false;
         }
         else {
             await bot.equip(block_item, 'hand');
@@ -2584,7 +2596,11 @@ export async function useToolOn(bot, toolName, targetName) {
             log(bot, `Could not find any ${targetName}.`);
             return false;
         }
-        await goToPosition(bot, entity.position.x, entity.position.y, entity.position.z);
+        const reached = await goToPosition(bot, entity.position.x, entity.position.y, entity.position.z);
+        if (!reached) {
+            log(bot, `Could not reach ${targetName} to use ${toolName}.`);
+            return false;
+        }
         if (toolName === 'hand') {
             await bot.unequip('hand');
         }
@@ -2628,8 +2644,22 @@ export async function useToolOn(bot, toolName, targetName) {
      * @returns {Promise<boolean>} true if action succeeded
      */
 
+    if (!block?.position) {
+        log(bot, `Cannot use ${toolName}: target block has no valid position.`);
+        return false;
+    }
     const distance = toolName === 'water_bucket' && block.name !== 'lava' ? 1.5 : 2;
-    await goToPosition(bot, block.position.x, block.position.y, block.position.z, distance);
+    const reached = await goToPosition(bot, block.position.x, block.position.y, block.position.z, distance);
+    if (!reached || bot.entity.position.distanceTo(block.position) > distance + 1) {
+        log(bot, `Could not reach ${block.name} to use ${toolName}.`);
+        return false;
+    }
+    const currentBlock = bot.blockAt(block.position);
+    if (!currentBlock || currentBlock.type !== block.type) {
+        log(bot, `The target block changed before ${toolName} could be used.`);
+        return false;
+    }
+    block = currentBlock;
     await bot.lookAt(block.position.offset(0.5, 0.5, 0.5));
 
     // if block in view is closer than the target block, it is in our way. try to move closer
@@ -2645,7 +2675,8 @@ export async function useToolOn(bot, toolName, targetName) {
         log(bot, `Block ${blockInView.name} is in the way, moving closer...`);
         // choose random block next to target block, go to it
         const nearbyPos = block.position.offset(Math.random() * 2 - 1, 0, Math.random() * 2 - 1);
-        await goToPosition(bot, nearbyPos.x, nearbyPos.y, nearbyPos.z, 1);
+        const repositioned = await goToPosition(bot, nearbyPos.x, nearbyPos.y, nearbyPos.z, 1);
+        if (!repositioned) return false;
         await bot.lookAt(block.position.offset(0.5, 0.5, 0.5));
         if (viewBlocked()) {
             const blockInView = bot.blockAtCursor(5);
