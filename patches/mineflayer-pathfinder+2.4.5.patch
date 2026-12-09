@@ -105,7 +105,7 @@ diff --git a/node_modules/mineflayer-pathfinder/index.js b/node_modules/mineflay
      if (isPositionNearPath(oldBlock.position, path) && oldBlock.type !== newBlock.type) {
        resetPath('block_updated', false)
      }
-@@ -488,15 +519,31 @@
+@@ -488,15 +519,32 @@
          const tool = bot.pathfinder.bestHarvestTool(block)
          fullStop()
  
