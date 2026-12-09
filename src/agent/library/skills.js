@@ -1642,14 +1642,13 @@ async function directWalkToGoal(bot, goal) {
     const maxTimeMs = 120000; // 2 minutes max
     const startTime = Date.now();
     let stuckCount = 0;
-    let lastPos = bot.entity.position.clone();
-    const savedListeners = bot.listeners('physicsTick');
 
     try {
-        // Stop pathfinder and remove its movement listener while manually steering.
+        // Stop pathfinder and clear its goal before manually steering. The pathfinder's
+        // physicsTick listener becomes inert with no goal; keep other plugin listeners intact.
         bot.pathfinder.stop();
-        for (const listener of savedListeners) bot.removeListener('physicsTick', listener);
-        await new Promise(resolve => setTimeout(resolve, 300));
+        await new Promise(resolve => setTimeout(resolve, 100));
+        bot.pathfinder.setGoal(null);
         bot.clearControlStates?.();
         await new Promise(resolve => setTimeout(resolve, 200));
 
@@ -1756,7 +1755,6 @@ async function directWalkToGoal(bot, goal) {
         } else {
             stuckCount = 0;
         }
-        lastPos = newCur.clone();
     }
     bot.controlState.forward = false;
     bot.controlState.jump = false;
@@ -1766,8 +1764,6 @@ async function directWalkToGoal(bot, goal) {
     } finally {
         // Never leave manual movement controls held, including on cancellation/errors.
         bot.clearControlStates?.();
-        // Restore physicsTick listeners so pathfinder works again next time.
-        for (const l of savedListeners) bot.on('physicsTick', l);
     }
 }
 
