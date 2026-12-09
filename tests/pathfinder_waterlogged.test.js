@@ -22,7 +22,17 @@ function fixture(version = '1.21.11') {
         inventory: { items: () => [], slots: Array(46).fill(null) },
         clearControlStates() {},
         setControlState() {},
-        controlState: {},
+        controlState: { forward: false, back: false, left: false, right: false, jump: false, sprint: false, sneak: false },
+        physics: {
+            simulatePlayer(state) {
+                if (state.control.forward) {
+                    const speed = state.control.sprint ? 0.3 : 0.1;
+                    state.pos.x += -Math.sin(state.yaw) * speed;
+                    state.pos.z += -Math.cos(state.yaw) * speed;
+                }
+                state.onGround = true;
+            },
+        },
         pathfinder: { bestHarvestTool: () => null },
         blockAt(position) {
             const pos = position.floored();
