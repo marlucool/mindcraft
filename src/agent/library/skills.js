@@ -773,7 +773,7 @@ export async function breakBlockAt(bot, x, y, z) {
         log(bot, `Cannot break block at ${x}, ${y}, ${z}: world data is not loaded.`);
         return false;
     }
-    if (block.name !== 'air' && block.name !== 'water' && block.name !== 'lava')
+    if (block.name !== 'air' && block.name !== 'water' && block.name !== 'lava') {
         if (bot.modes.isOn('cheat')) {
             if (useDelay) { await new Promise(resolve => setTimeout(resolve, blockPlaceDelay)); }
             let msg = '/setblock ' + Math.floor(x) + ' ' + Math.floor(y) + ' ' + Math.floor(z) + ' air';
