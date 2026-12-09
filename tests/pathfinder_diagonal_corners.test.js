@@ -38,7 +38,8 @@ function botInWorld(openCells, raisedCells = []) {
             const p = pos.floored();
             const key = `${p.x},${p.z}`;
             if (raised.has(key)) return make(p.y === 64 ? 'stone' : p.y >= 65 && p.y <= 66 ? 'air' : 'stone', p);
-            if ((p.y === 64 || p.y === 65) && open.has(key)) return make('air', p);
+            // Keep three blocks of headroom so a one-block jump has room for the player hitbox.
+            if (p.y >= 64 && p.y <= 66 && open.has(key)) return make('air', p);
             return make('stone', p);
         },
     };
